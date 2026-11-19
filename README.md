@@ -93,10 +93,10 @@ Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
 | D | Discard the selected candidate |
 | V | Vary: say what to change, or Esc for fresh takes in the same style |
 | O | Companion: the same scene composed again for your other screens |
-| M | Displays: choose the image each monitor shows |
+| M | Open the Backgrounds window to pair history images and apply a display set |
 | R | Use the selected candidate as a reference |
 | P | Preview on an empty workspace, with a prompt to keep it or go back |
-| H | History: every earlier batch for the theme, with its prompt |
+| H | Open the same Backgrounds history window |
 | ← → ↑ ↓ | Move between candidates |
 | / | Type a scene |
 | I | Import images (or drop them onto the window) |
@@ -105,7 +105,7 @@ Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
 | ? | Show the keys |
 | Q | Quit (asks first while images are generating) |
 
-Generation keeps running when you switch themes; the header shows what's running for which theme and for how long, and clicking it goes back to that batch. Candidates stay in the history drawer whether or not you keep them.
+Generation keeps running when you switch themes; the header shows what's running for which theme and for how long, and clicking it goes back to that batch. Candidates stay in history whether or not you keep them. The **Backgrounds** button opens a separate window, so browsing and pairing images does not cover the generation workspace.
 
 Backgrounds Oma Easel added are marked in the reference strip; hover one and click × to remove it from the theme. It and its master go to the trash, and if it's on the desktop, the desktop switches to another of the theme's backgrounds. Backgrounds Oma Easel didn't add can't be removed.
 
@@ -148,7 +148,11 @@ The largest monitor's shape is the main one: its candidates are kept as backgrou
 
 Oma Easel pairs a version with the background its companion batch was made from, or with the one main image kept from the same batch. Otherwise it asks which background it belongs to. Keeping a newer version replaces the old one, and removing a background takes its versions with it.
 
-**Displays** (`M`, or the displays button) shows your monitors as they sit on the desk, each with the image it shows now. Click a monitor, then any image in the theme's library: its backgrounds, their versions, or any candidate in the history. Images that fit the monitor's shape come first; others are cropped to fit. On the main display the image becomes the background (kept into the theme first if it isn't one of its backgrounds yet). On another display it becomes the current background's version for that display's shape, replacing any version it had. Images go into the theme on your desktop, even when the window has another theme loaded.
+**Backgrounds** (`M` or `H`) opens a separate window containing only images from the loaded theme's generation and import history. Select an image to stage a background and its known companions. Each display shows its proposed image, shape, and current background. Companion cards identify the background they belong to; generated companion batches and saved versions retain their links across sessions.
+
+If several unsaved companions fit the same display, the window leaves that choice empty. Click **Choose** on the display, then select a history image to pair with the main background. **Use main image** explicitly fills that display with a crop of the main image. Displays with the same shape share one choice, matching the renderer's version folders.
+
+**Apply to all displays** saves the main image and its companions under the same background name in the desktop theme, clears temporary preview overrides, and asks the renderer to reload them. It checks what each display actually shows before reporting success. Different images require the Oma Easel per-screen renderer; without it, a single image can still be applied across all displays. The window retains **Open batch** and **Reference** actions for working with earlier images.
 
 **Companion** (`O`) takes one candidate and paints the same scene again for each of your other shapes, using it as the reference. That gives a matched pair, where two separate grids from one prompt would drift apart.
 

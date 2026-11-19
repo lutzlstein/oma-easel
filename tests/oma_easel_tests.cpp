@@ -7,6 +7,11 @@
 #include <QTemporaryDir>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
 #include <QtTest>
 
 #include "apigenerators.h"
@@ -18,6 +23,7 @@
 #include "promptbuilder.h"
 #include "screens.h"
 #include "studio.h"
+#include "theme.h"
 #include "themelibrary.h"
 
 class OmaEaselTests : public QObject {
@@ -553,79 +559,224 @@ private slots:
         QCOMPARE(lines(setLog).last(), background);
     }
 
-    // Any image in the library can go on any monitor: on the main one it
-    // becomes the background, on another the background's version.
-    void assignsImagesToDisplays()
+    void appliesHistoryPairsToDisplays()
     {
         if (QStandardPaths::findExecutable("magick").isEmpty())
             QSKIP("ImageMagick is not installed.");
         QTemporaryDir dir;
         const Paths paths = Paths::underRoot(dir.path());
         write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.stockThemes + "/other/colors.toml", "accent = \"#ffffff\"\n");
         write(paths.currentThemeName, "nord\n");
-        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
-        QImage wide(240, 100, QImage::Format_RGB32), other(100, 100, QImage::Format_RGB32);
-        wide.fill(Qt::blue);
-        other.fill(Qt::yellow);
-        const QString background = paths.stockThemes + "/nord/backgrounds/1-fjord.png";
-        // A JPEG, so keeping it has to convert it to a PNG master.
-        const QString square = paths.stockThemes + "/nord/backgrounds/2-square.jpg";
-        QVERIFY(wide.save(background));
-        QVERIFY(other.save(square));
-        QVERIFY(QFile::link(background, dir.filePath("background")));
-
-        const QString setLog = dir.filePath("set.log"), shellLog = dir.filePath("shell.log");
+        Target wide{120, 50, {}, {"DP-3", "HDMI-A-1"}}, tall{50, 90, {}, {"DP-2"}};
+        const QString batch = paths.cache + "/other/01-main";
+        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"scene", "green hills"}, {"target", wide.toJson()}}).toJson());
+        const QString main = Library::candidatePath(batch, 0);
+        QImage landscape(240, 100, QImage::Format_RGB32), portrait(50, 90, QImage::Format_RGB32);
+        landscape.fill(Qt::blue);
+        portrait.fill(Qt::yellow);
+        QVERIFY(landscape.save(main));
+        const QString companions = paths.cache + "/other/02-companions";
+        write(companions + "/batch.json", QJsonDocument(QJsonObject{{"scene", "green hills"}, {"target", tall.toJson()},
+                                                                         {"companionOf", main}}).toJson());
+        const QString companion = Library::candidatePath(companions, 0);
+        QVERIFY(portrait.save(companion));
+        const QString unrelated = paths.stockThemes + "/nord/backgrounds/1-stock.png";
+        QDir().mkpath(QFileInfo(unrelated).absolutePath());
+        QVERIFY(landscape.save(unrelated));
+        QVERIFY(QFile::link(unrelated, dir.filePath("background")));
+        const QString commandLog = dir.filePath("commands.log");
         auto script = [&](const QString &name, const QByteArray &body) {
             write(dir.filePath(name), "#!/bin/sh\n" + body);
             QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         };
-        script("bg-set", "echo \"$1\" >> '" + setLog.toUtf8() + "'\n");
-        script("shell", "echo \"$*\" >> '" + shellLog.toUtf8() + "'\n"
-                        "[ \"$2\" = shown ] && printf 'DP-2\\tx\\nDP-3\\ty\\n'\nexit 0\n");
-
+        // The fake renderer reads the real saved set, just as the desktop does.
+        script("bg-set", "echo set >> '" + commandLog.toUtf8() + "'\n"
+                         "ln -sfn \"$1\" '" + dir.filePath("background").toUtf8() + "'\n");
+        script("shell", "echo \"$*\" >> '" + commandLog.toUtf8() + "'\n"
+                        "if [ \"$2\" = shown ]; then\n"
+                        "  base=$(readlink '" + dir.filePath("background").toUtf8() + "')\n"
+                        "  version='" + paths.userBackgrounds.toUtf8() + "/nord/9x16/'$(basename \"$base\")\n"
+                        "  [ -f \"$version\" ] || version=$base\n"
+                        "  printf 'DP-3\\t%s\\nHDMI-A-1\\t%s\\nDP-2\\t%s\\n' \"$base\" \"$base\" \"$version\"\n"
+                        "fi\nexit 0\n");
         Studio::Options options;
         options.detectBackends = false;
-        options.monitors = {{"DP-3", 120, 50, 0, 0, 1}, {"DP-2", 50, 90, 120, 0, 1}};
-        options.shapes = Screens::shapes(options.monitors);
-        options.preview = {dir.filePath("hyprctl"), dir.filePath("bg-set"), dir.filePath("terminal"),
-                           dir.filePath("background"), dir.filePath("shell")};
+        options.monitors = {{"DP-3", 120, 50}, {"HDMI-A-1", 120, 50}, {"DP-2", 50, 90}};
+        options.shapes = {wide, tall};
+        options.preview = {"true", dir.filePath("bg-set"), "true", dir.filePath("background"), dir.filePath("shell")};
         Studio studio(paths, options);
-        studio.refreshMonitors();
-        QVERIFY(studio.perScreen());
-        QCOMPARE(studio.monitors().size(), 2);
-        QVERIFY(studio.monitors().at(0).toMap().value("primary").toBool());
+        studio.loadTheme("other");
+        studio.openBatch(batch);
+        QCOMPARE(studio.backgroundHistory().size(), 2); // Stock backgrounds are excluded.
+        const auto plan = studio.displayPlan(main);
+        QCOMPARE(plan.value("DP-3").toString(), main);
+        QCOMPARE(plan.value("HDMI-A-1").toString(), main);
+        QCOMPARE(plan.value("DP-2").toString(), companion);
+        QCOMPARE(studio.displayPlan(companion), plan);
+        QCOMPARE(studio.backgroundHistory().first().toMap().value("companionOf").toString(), main);
 
-        // Library images for the portrait monitor: neither fits it.
-        const QVariantList images = studio.imagesFor("DP-2");
-        QCOMPARE(images.size(), 2);
-        QVERIFY(!images.first().toMap().value("fits").toBool());
-        QVERIFY(studio.imagesFor("DP-3").first().toMap().value("fits").toBool());
+        // Missing choices and conflicting same-shape choices change nothing.
+        auto invalid = plan;
+        invalid.remove("DP-2");
+        studio.applyDisplayPlan(invalid);
+        QVERIFY(studio.message().contains("Choose a history image"));
+        invalid = plan;
+        invalid.insert("HDMI-A-1", companion);
+        studio.applyDisplayPlan(invalid);
+        QVERIFY(studio.message().contains("same shape"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord"));
 
-        // On the portrait monitor, the square image becomes the current
-        // background's 9:16 version, cropped to shape.
-        studio.assignToDisplay("DP-2", square);
-        const QString version = paths.userBackgrounds + "/nord/9x16/1-fjord.webp";
-        QVERIFY(QFileInfo::exists(version));
+        studio.applyDisplayPlan(plan);
+        QTRY_VERIFY(!studio.applyingBackgrounds());
+        QCOMPARE(studio.message(), QString("Background and companions applied to every display."));
+        QCOMPARE(studio.candidates().first().toMap().value("state").toString(), QString("kept"));
+        const QString exported = paths.userBackgrounds + "/nord/2-green-hills.webp";
+        const QString version = paths.userBackgrounds + "/nord/9x16/2-green-hills.webp";
+        QCOMPARE(QFileInfo(dir.filePath("background")).symLinkTarget(), exported);
+        QCOMPARE(QImage(exported).size(), QSize(120, 50));
         QCOMPARE(QImage(version).size(), QSize(50, 90));
-        QVERIFY(QFile(shellLog).open(QIODevice::ReadOnly));
-        QTRY_VERIFY([&] { QFile f(shellLog); f.open(QIODevice::ReadOnly); return f.readAll().contains("rescanVersions"); }());
-        // The version is now in the library too.
-        bool listed = false;
-        for (const QVariant &image : studio.imagesFor("DP-2"))
-            listed = listed || (image.toMap().value("path").toString() == version && image.toMap().value("fits").toBool());
-        QVERIFY(listed);
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/other"));
+        const auto monitors = studio.monitors();
+        QCOMPARE(monitors.at(2).toMap().value("shown").toString(), version);
+        QFile log(commandLog);
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const auto commands = log.readAll();
+        QVERIFY(commands.indexOf("clearScreens") < commands.indexOf("rescanVersions"));
+        QVERIFY(commands.indexOf("rescanVersions") < commands.indexOf("set\n"));
+        QVERIFY(commands.indexOf("setInstant") > commands.indexOf("set\n"));
 
-        // On the main monitor, a theme background is set as it is; a version
-        // is kept as a new background first.
-        studio.assignToDisplay("DP-3", background);
-        studio.assignToDisplay("DP-3", version);
-        auto lines = [](const QString &path) {
-            QFile file(path);
-            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed().split('\n') : QStringList();
+        // Applying again reuses saved exports and restores manual links.
+        studio.applyDisplayPlan(plan);
+        QTRY_VERIFY(!studio.applyingBackgrounds());
+        QCOMPARE(QDir(paths.userBackgrounds + "/nord").entryList({"*.webp"}, QDir::Files).size(), 1);
+        const QString alternative = Library::candidatePath(companions, 1);
+        QVERIFY(portrait.save(alternative));
+        studio.reloadHistory();
+        QCOMPARE(studio.displayPlan(main).value("DP-2").toString(), companion); // Kept companion wins.
+        auto changed = plan;
+        changed.insert("DP-2", alternative);
+        studio.applyDisplayPlan(changed);
+        QTRY_VERIFY(!studio.applyingBackgrounds());
+        QCOMPARE(studio.displayPlan(main).value("DP-2").toString(), alternative);
+        Studio reopened(paths, options);
+        reopened.loadTheme("other");
+        QCOMPARE(reopened.displayPlan(main).value("DP-2").toString(), alternative);
+
+        // A renderer command failure never reports a successful apply.
+        script("shell", "[ \"$2\" = shown ] && printf 'DP-3\\tx\\nHDMI-A-1\\ty\\nDP-2\\tz\\n'\nexit 1\n");
+        studio.applyDisplayPlan(changed);
+        QVERIFY(studio.message().startsWith("Could not apply backgrounds:"));
+        QVERIFY(!studio.applyingBackgrounds());
+
+        script("shell", "[ \"$2\" = shown ] && printf 'DP-3\\tx\\nHDMI-A-1\\ty\\nDP-2\\tz\\n'\nexit 0\n");
+        studio.applyDisplayPlan(changed);
+        QTRY_VERIFY_WITH_TIMEOUT(!studio.applyingBackgrounds(), 7000);
+        QVERIFY(studio.message().contains("did not confirm"));
+        QVERIFY(studio.message().contains("DP-2"));
+    }
+
+    void historyPairAmbiguityAndRendererFallback()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        Target wide{120, 50, {}, {"DP-3"}}, tall{50, 90, {}, {"DP-2"}};
+        const QString batch = paths.cache + "/nord/01";
+        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"target", wide.toJson()}}).toJson());
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        const QString main = Library::candidatePath(batch, 0);
+        QVERIFY(image.save(main));
+        const QString companions = paths.cache + "/nord/02";
+        write(companions + "/batch.json", QJsonDocument(QJsonObject{{"target", tall.toJson()}, {"companionOf", main}}).toJson());
+        const QString first = Library::candidatePath(companions, 0);
+        QVERIFY(image.save(first));
+        QVERIFY(image.save(Library::candidatePath(companions, 1)));
+        Studio::Options options;
+        options.detectBackends = false;
+        options.shapes = {wide, tall};
+        options.monitors = {{"DP-3", 120, 50}, {"DP-2", 50, 90}};
+        options.preview.shell = "true";
+        options.preview.setBackground = "false";
+        options.preview.currentBackgroundLink = dir.filePath("background");
+        Studio studio(paths, options);
+        auto plan = studio.displayPlan(main);
+        QVERIFY(plan.value("DP-2").toString().isEmpty());
+        plan.insert("DP-2", first);
+        studio.applyDisplayPlan(plan);
+        QVERIFY(studio.message().contains("per-screen renderer is required"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord"));
+        QVERIFY(!studio.applyingBackgrounds());
+    }
+
+    void backgroundWindowStagesPairsAndIsolatesKeys()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        const Target wide{120, 50, {}, {"DP-3"}}, tall{50, 90, {}, {"DP-2"}};
+        const QString batch = paths.cache + "/nord/01";
+        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", wide.toJson()}}).toJson());
+        const QString main = Library::candidatePath(batch, 0);
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(main));
+        const QString companions = paths.cache + "/nord/02";
+        write(companions + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", tall.toJson()}, {"companionOf", main}}).toJson());
+        const QString companion = Library::candidatePath(companions, 0);
+        QVERIFY(image.save(companion));
+        Studio::Options options;
+        options.detectBackends = false;
+        options.monitors = {{"DP-3", 120, 50}, {"DP-2", 50, 90}};
+        options.shapes = {wide, tall};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        studio.openBatch(batch);
+        Theme theme(dir.path(), nullptr, "true");
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("screenshotOpen", "");
+        engine.rootContext()->setContextProperty("appAuthor", "test");
+        engine.rootContext()->setContextProperty("appRepository", "");
+        engine.rootContext()->setContextProperty("appSupport", "");
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *window = mainWindow->findChild<QQuickWindow *>("backgroundsWindow");
+        QVERIFY(window);
+        QVERIFY(!window->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(window, "open"));
+        QTRY_VERIFY(window->isVisible());
+        window->requestActivate();
+        QTRY_VERIFY(window->isActive());
+        QVERIFY(!window->transientParent());
+        auto *gallery = window->findChild<QQuickItem *>("backgroundHistoryGallery");
+        QVERIFY(gallery);
+        QTRY_COMPARE(gallery->property("count").toInt(), 2);
+        QTRY_VERIFY(gallery->width() > 0);
+        QTest::qWait(100);
+        const auto point = gallery->mapToScene(QPointF(60, 40)).toPoint();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
+        auto assignments = [window] {
+            const auto value = window->property("assignments");
+            return value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
         };
-        QTRY_COMPARE(lines(setLog).size(), 2);
-        QCOMPARE(lines(setLog).at(0), background);
-        QCOMPARE(lines(setLog).at(1), paths.userBackgrounds + "/nord/3-fjord.webp");
+        QTRY_COMPARE(assignments().value("DP-3").toString(), main);
+        QCOMPARE(assignments().value("DP-2").toString(), companion);
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord")); // Selection does not apply.
+        QTest::keyClick(window, Qt::Key_D);
+        QCOMPARE(studio.candidates().size(), 1); // Main-window discard shortcut stays local.
+        window->resize(460, 680);
+        QTest::qWait(50);
+        QVERIFY(gallery->width() > 0);
+        QVERIFY(gallery->height() > 0);
+        window->close();
+        QVERIFY(mainWindow->isVisible());
     }
 
     void historyRemembersBatchesAndPrompts()
