@@ -62,7 +62,7 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("studio", &studio);
     // The footer's attribution links here.
-    // OMA_EASEL_SCREENSHOT_OPEN names an overlay to open for the screenshot.
+    // OMA_EASEL_SCREENSHOT_OPEN names a surface to open for the screenshot.
     engine.rootContext()->setContextProperty("screenshotOpen", qEnvironmentVariable("OMA_EASEL_SCREENSHOT_OPEN"));
     engine.rootContext()->setContextProperty("appAuthor", QStringLiteral("lutzlstein"));
     engine.rootContext()->setContextProperty("appRepository", QStringLiteral("https://github.com/lutzlstein/oma-easel"));
@@ -75,15 +75,19 @@ int main(int argc, char *argv[]) {
     // OMA_EASEL_SCREENSHOT=<file> (and QT_QPA_PLATFORM=offscreen), save the
     // window once it has drawn and quit.
     const QString screenshot = qEnvironmentVariable("OMA_EASEL_SCREENSHOT");
+    auto *screenshotWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    const QString surface = qEnvironmentVariable("OMA_EASEL_SCREENSHOT_OPEN");
+    if (surface == "history" || surface == "displays")
+        screenshotWindow = engine.rootObjects().first()->findChild<QQuickWindow *>("backgroundsWindow");
     // OMA_EASEL_SCREENSHOT_SIZE=<w>x<h> checks a tiled window's size.
     const QStringList shotSize = qEnvironmentVariable("OMA_EASEL_SCREENSHOT_SIZE").split('x');
     if (!screenshot.isEmpty() && shotSize.size() == 2)
-        if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
-            window->resize(shotSize.at(0).toInt(), shotSize.at(1).toInt());
+        if (screenshotWindow)
+            screenshotWindow->resize(shotSize.at(0).toInt(), shotSize.at(1).toInt());
     if (!screenshot.isEmpty())
         QTimer::singleShot(2500, &app, [&] {
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
-                window->grabWindow().save(screenshot);
+            if (screenshotWindow)
+                screenshotWindow->grabWindow().save(screenshot);
             app.quit();
         });
 

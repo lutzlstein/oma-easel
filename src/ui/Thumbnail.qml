@@ -8,6 +8,7 @@ Rectangle {
     property bool chosen: false
     property bool dimmed: false
     property string caption
+    property alias fillMode: picture.fillMode
     property bool removable: false
     property bool companionable: false
     signal clicked()
@@ -22,6 +23,7 @@ Rectangle {
     clip: true
 
     Image {
+        id: picture
         anchors.fill: parent
         anchors.margins: thumb.border.width
         source: thumb.path ? "file://" + thumb.path : ""
