@@ -21,6 +21,44 @@ Settings::Settings(const QString &file, QObject *parent) : QObject(parent), m_fi
     m_extraFolders = json.value("extraExportFolders").toObject().toVariantMap();
     for (const QJsonValue &value : json.value("skippedShapes").toArray())
         m_skippedShapes << value.toString();
+    for (const QJsonValue &value : json.value("savedScreens").toArray()) {
+        const QJsonObject screen = value.toObject();
+        Monitor monitor;
+        monitor.name = screen.value("name").toString().trimmed();
+        monitor.width = screen.value("width").toInt();
+        monitor.height = screen.value("height").toInt();
+        if (!monitor.name.isEmpty() && monitor.width > 0 && monitor.height > 0)
+            m_savedScreens << monitor;
+    }
+}
+
+void Settings::saveScreen(const QString &name, int width, int height) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || width <= 0 || height <= 0)
+        return;
+    for (Monitor &screen : m_savedScreens)
+        if (screen.name == trimmed) {
+            screen.width = width;
+            screen.height = height;
+            save();
+            return;
+        }
+    Monitor screen;
+    screen.name = trimmed;
+    screen.width = width;
+    screen.height = height;
+    m_savedScreens << screen;
+    save();
+}
+
+bool Settings::forgetScreen(const QString &name) {
+    for (int i = 0; i < m_savedScreens.size(); ++i)
+        if (m_savedScreens.at(i).name == name.trimmed()) {
+            m_savedScreens.removeAt(i);
+            save();
+            return true;
+        }
+    return false;
 }
 
 void Settings::setSkippedShapes(const QStringList &keys) {
@@ -85,13 +123,17 @@ void Settings::save() {
     QDir().mkpath(QFileInfo(m_file).absolutePath());
     QSaveFile output(m_file);
     if (output.open(QIODevice::WriteOnly)) {
+        QJsonArray screens;
+        for (const Monitor &screen : m_savedScreens)
+            screens.append(QJsonObject{{"name", screen.name}, {"width", screen.width}, {"height", screen.height}});
         const QJsonObject json{{"backend", m_backend},
                                {"openaiModel", m_openaiModel},
                                {"geminiModel", m_geminiModel},
                                {"exportFormat", m_exportFormat},
                                {"exportQuality", m_exportQuality},
                                {"extraExportFolders", QJsonObject::fromVariantMap(m_extraFolders)},
-                               {"skippedShapes", QJsonArray::fromStringList(m_skippedShapes)}};
+                               {"skippedShapes", QJsonArray::fromStringList(m_skippedShapes)},
+                               {"savedScreens", screens}};
         output.write(QJsonDocument(json).toJson(QJsonDocument::Indented));
         output.commit();
     }

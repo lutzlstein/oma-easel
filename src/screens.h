@@ -2,8 +2,10 @@
 
 #include <QJsonObject>
 #include <QList>
+#include <QSize>
 #include <QString>
 #include <QStringList>
+#include <optional>
 
 struct Monitor {
     QString name;
@@ -43,6 +45,13 @@ Target target(const QList<Monitor> &monitors);
 // for it. Monitors within 15% of each other's aspect share a shape. The
 // shape of the largest monitor comes first; it is the one a background's
 // main image is made for, and the others are versions of it.
-QList<Target> shapes(const QList<Monitor> &monitors);
+//
+// Saved screens are screens this computer can't see, such as another
+// computer's monitors or a phone's panel, so their shapes get versions too.
+// They join a monitor's shape when close enough, and they never make the
+// main shape while any monitor is connected.
+QList<Target> shapes(const QList<Monitor> &monitors, const QList<Monitor> &saved = {});
+// "1440x2560" as a size, or nothing when it isn't one.
+std::optional<QSize> parseSize(const QString &text);
 QString ratioLabel(double aspect);
 }

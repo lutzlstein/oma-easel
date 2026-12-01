@@ -114,9 +114,13 @@ Backgrounds Oma Easel added are marked in the reference strip; hover one and cli
 ```
 oma-easel themes                         List installed themes (* marks the current one)
 oma-easel theme [theme]                  Show a theme's colors and backgrounds
-oma-easel screens                        Show monitors and the shapes backgrounds are made for
+oma-easel screens                        Show monitors, saved screens, and the shapes backgrounds are made for
+oma-easel screens add <name> <W>x<H>     Save a screen this computer can't see
+oma-easel screens remove <name>          Forget a saved screen
 oma-easel backends                       Show which ways of making images are available
 oma-easel generate [theme] --prompt "…" [--ref …] [-n 3] [--shape 9x16] [--backend codex|openai|gemini]
+oma-easel generate [theme] --companion-of <background> --shape 9x16 [-n 3]
+                                     Paint a background's scene again for another screen shape
 oma-easel prompt [theme] --prompt "…" [--ref …]
                                      Print a prompt to paste into another image platform
 oma-easel import <file>… [--theme …] [--prompt "…"] [--source "…"]
@@ -126,7 +130,7 @@ oma-easel remove <background> [--theme …]
                                      Move a background Oma Easel added to the trash
 ```
 
-Every command takes `--json` and exits 0 on success or 1 with the reason on stderr. `--ref` accepts a file path, a background file name, or its number in `oma-easel theme`.
+Every command takes `--json` and exits 0 on success or 1 with the reason on stderr. `--ref` and `--companion-of` accept a file path, a background file name (the extension can be left out), or its number in `oma-easel theme`. `keep` pairs a candidate from a `--companion-of` batch with that background on its own, so `--version-of` is only needed for other candidates.
 
 ```sh
 oma-easel generate kanagawa --prompt "a quiet mountain lake at dusk with a lone boat" --ref 1 -n 3
@@ -145,6 +149,18 @@ The largest monitor's shape is the main one: its candidates are kept as backgrou
 ~/.config/omarchy/backgrounds/<theme>/7-add-boat.webp
 ~/.config/omarchy/backgrounds/<theme>/9x16/7-add-boat.webp
 ```
+
+### Saved screens
+
+Oma Easel can only ask Hyprland about the monitors plugged into this computer. To make versions for screens it can't see, such as another computer's monitors or a phone's panel, save them with their size as they show it, a rotated monitor already turned:
+
+```sh
+oma-easel screens add phone 1224x2992
+oma-easel screens add desk-portrait 1440x2560
+oma-easel generate --companion-of 7-add-boat --shape 9x21
+```
+
+A saved screen joins a connected monitor's shape when it is close enough, which can raise that shape's export size, and otherwise gets its own. It never makes the main shape while a monitor is connected, and it is never previewed or applied to: its versions are saved beside the background, ready to copy to the computer or phone that shows them. The list is kept in `~/.config/oma-easel/settings.json`.
 
 Oma Easel pairs a version with the background its companion batch was made from, or with the one main image kept from the same batch. Otherwise it asks which background it belongs to. Keeping a newer version replaces the old one, and removing a background takes its versions with it.
 
