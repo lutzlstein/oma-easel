@@ -169,6 +169,28 @@ void PreviewSession::setBackground(const QString &image) {
     QProcess::startDetached(m_commands.setBackground, {image});
 }
 
+bool PreviewSession::applyBackground(const QString &image, bool versions, QString *error) const {
+    auto run = [error](const QString &command, const QStringList &arguments) {
+        QProcess process;
+        process.start(command, arguments);
+        if (!process.waitForFinished(10000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+            if (error)
+                *error = tr("Could not apply backgrounds: %1 %2. %3")
+                             .arg(command, arguments.join(' '), QString::fromUtf8(process.readAllStandardError()).trimmed());
+            return false;
+        }
+        return true;
+    };
+    if (versions && (!run(m_commands.shell, {"-q", "background", "clearScreens"})
+                     || !run(m_commands.shell, {"-q", "background", "rescanVersions"})))
+        return false;
+    if (!run(m_commands.setBackground, {image}))
+        return false;
+    // Replacing a companion keeps its path. Force a decode even when the
+    // main background has not changed, so cached pixels cannot survive it.
+    return !versions || run(m_commands.shell, {"-q", "background", "setInstant", image});
+}
+
 void PreviewSession::checkResult() {
     if (!m_active || !m_work)
         return;

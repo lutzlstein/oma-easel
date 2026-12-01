@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
+#include <QSet>
 #include <QRegularExpression>
 #include <cmath>
 #include <algorithm>
@@ -33,7 +34,7 @@ Studio::Studio(const Paths &paths, const Options &options, QObject *parent)
     else if (m_options.target)
         m_shapes = {*m_options.target};
     else
-        m_shapes = Screens::shapes(m_monitors);
+        m_shapes = Screens::shapes(m_monitors, m_settings.savedScreens());
     m_target = m_shapes.first();
 
     if (!m_options.backend.isEmpty())
@@ -321,6 +322,12 @@ QString Studio::desktopThemeName() const {
 }
 
 void Studio::refreshMonitors() {
+    if (m_options.monitors.isEmpty() && m_options.shapes.isEmpty() && !m_options.target) {
+        m_monitors = Screens::query();
+        m_shapes = Screens::shapes(m_monitors, m_settings.savedScreens());
+        m_target = m_shapes.first();
+        emit displaysChanged();
+    }
     m_shown = m_preview.shown();
     emit monitorsChanged();
 }
@@ -350,115 +357,231 @@ QVariantList Studio::monitors() const {
     return list;
 }
 
-// Backgrounds, their versions for every shape, and every candidate in the
-// history: anything in the theme's library can go on any monitor.
-QVariantList Studio::imagesFor(const QString &monitor) const {
-    double screen = 0;
-    for (const Monitor &m : m_monitors)
-        if (m.name == monitor)
-            screen = double(m.width) / m.height;
-    struct Image { QString path, kind; };
-    QList<Image> images;
-    QStringList seen;
-    auto add = [&](const QString &path, const QString &kind) {
-        if (!seen.contains(path) && QFileInfo(path).isFile()) {
-            seen << path;
-            images.append({path, kind});
-        }
-    };
-    QStringList folders{m_theme.userBackgroundDirectory};
-    for (const QString &background : m_theme.backgrounds) {
-        add(background, "background");
-        if (!folders.contains(QFileInfo(background).absolutePath()))
-            folders << QFileInfo(background).absolutePath();
+namespace {
+// Only live exports participate in pairing. Replaced versions must not make
+// old candidates appear to be the currently saved companion.
+QList<QJsonObject> savedImages(const QString &directory) {
+    QList<QJsonObject> records;
+    QDirIterator it(directory, {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        QFile file(it.next());
+        if (!file.open(QIODevice::ReadOnly))
+            continue;
+        const auto record = QJsonDocument::fromJson(file.readAll()).object();
+        if (QFileInfo(record.value("exported").toString()).isFile())
+            records.append(record);
     }
-    static const QRegularExpression shapeFolder("^\\d+x\\d+$");
-    for (const QString &folder : folders)
-        for (const QString &sub : QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
-            if (shapeFolder.match(sub).hasMatch())
-                for (const QString &file : QDir(folder + "/" + sub).entryList(QDir::Files, QDir::Name))
-                    if (ThemeLibrary::isImage(file))
-                        add(folder + "/" + sub + "/" + file, "version");
-    for (const QVariant &batch : m_history)
-        for (const QVariant &candidate : batch.toMap().value("candidates").toList())
-            add(candidate.toMap().value("path").toString(), "candidate");
-
-    QVariantList fitting, others;
-    for (const Image &image : images) {
-        const double aspect = aspectOf(image.path);
-        const bool fits = screen > 0 && aspect > 0 && std::abs(std::log(aspect / screen)) < 0.15;
-        const QString name = image.kind == "version"
-                                 ? QFileInfo(image.path).dir().dirName() + "/" + QFileInfo(image.path).fileName()
-                                 : QFileInfo(image.path).fileName();
-        const QVariantMap entry{{"path", image.path}, {"name", name}, {"kind", image.kind},
-                                {"aspect", aspect > 0 ? aspect : 16.0 / 9}, {"fits", fits}};
-        (fits ? fitting : others).append(entry);
-    }
-    return fitting + others;
+    return records;
+}
 }
 
-void Studio::assignToDisplay(const QString &monitor, const QString &path) {
-    if (!QFileInfo(path).isFile())
+QVariantList Studio::backgroundHistory() const {
+    const auto records = savedImages(m_paths.data);
+    QHash<QString, QString> originals;
+    QHash<QString, QJsonObject> saved;
+    for (const auto &record : records) {
+        const QString candidate = record.value("candidate").toString();
+        originals.insert(record.value("exported").toString(), candidate);
+        if (!saved.contains(candidate) || !record.contains("variantOf") || saved.value(candidate).contains("variantOf"))
+            saved.insert(candidate, record);
+    }
+    QVariantList images;
+    for (const QVariant &batchValue : m_history) {
+        const auto batch = batchValue.toMap();
+        const auto info = Library::readBatch(batch.value("batch").toString());
+        for (const QVariant &value : batch.value("candidates").toList()) {
+            auto image = value.toMap();
+            const QString path = image.value("path").toString();
+            const auto record = saved.value(path);
+            const QString parent = record.contains("variantOf") ? record.value("variantOf").toString()
+                                                               : info.value("companionOf").toString();
+            const Target shape = Library::targetFor(path, m_target);
+            image.insert("companionOf", originals.value(parent, parent));
+            image.insert("keptAs", record.value("exported").toString());
+            image.insert("shape", shape.key());
+            image.insert("ratio", shape.ratio());
+            image.insert("aspect", aspectOf(path));
+            image.insert("name", QFileInfo(path).completeBaseName());
+            image.insert("scene", batch.value("scene"));
+            image.insert("batch", batch.value("batch"));
+            images.append(image);
+        }
+    }
+    return images;
+}
+
+QVariantMap Studio::displayPlan(const QString &path) const {
+    const auto images = backgroundHistory();
+    QHash<QString, QVariantMap> byPath;
+    for (const auto &image : images)
+        byPath.insert(image.toMap().value("path").toString(), image.toMap());
+    if (!byPath.contains(path))
+        return {};
+    auto rootOf = [&byPath](QString current) {
+        QStringList seen;
+        while (byPath.contains(current)) {
+            if (seen.contains(current)) {
+                auto cycle = seen.mid(seen.indexOf(current));
+                std::sort(cycle.begin(), cycle.end());
+                return cycle.first();
+            }
+            seen.append(current);
+            const QString parent = byPath.value(current).value("companionOf").toString();
+            if (parent.isEmpty())
+                break;
+            current = parent;
+        }
+        return current;
+    };
+    const QString root = rootOf(path);
+    QVariantMap plan;
+    for (const auto &shape : m_shapes) {
+        QStringList matches, kept;
+        for (const auto &value : images) {
+            const auto image = value.toMap();
+            const QString candidate = image.value("path").toString();
+            if (image.value("shape").toString() == shape.key() && rootOf(candidate) == root) {
+                matches.append(candidate);
+                if (!image.value("keptAs").toString().isEmpty())
+                    kept.append(candidate);
+            }
+        }
+        QString chosen;
+        if (byPath.value(path).value("shape").toString() == shape.key())
+            chosen = path;
+        else if (matches.contains(root))
+            chosen = root;
+        else if (kept.size() == 1)
+            chosen = kept.first();
+        else if (matches.size() == 1)
+            chosen = matches.first();
+        for (const auto &monitor : m_monitors)
+            if (shape.monitors.contains(monitor.name))
+                plan.insert(monitor.name, chosen);
+    }
+    return plan;
+}
+
+void Studio::applyDisplayPlan(const QVariantMap &assignments) {
+    if (m_applyingBackgrounds)
         return;
-    // Per-display images belong to the theme on the desktop, which can differ
-    // from the one loaded in the window.
+    refreshMonitors();
+    if (m_monitors.isEmpty()) {
+        setMessage(tr("No connected displays were found."));
+        return;
+    }
     const auto desktop = m_library.load(m_library.currentSlug());
     if (!desktop) {
         setMessage(tr("No Omarchy theme is in use."));
         return;
     }
-    const Library::ExportOptions options{m_settings.exportFormat(), m_settings.exportQuality(),
-                                         m_settings.extraExportFolder(desktop->slug)};
-    const Target shape = shapeOfMonitor(monitor);
-    QString error;
-
-    if (shape.key() == m_target.key()) {
-        // A background the desktop's theme already cycles through is set as
-        // it is; anything else is kept into that theme first.
-        QString background;
-        for (const QString &existing : desktop->backgrounds)
-            if (existing == path)
-                background = path;
-        if (background.isEmpty()) {
-            QString name = QFileInfo(path).completeBaseName();
-            name.remove(QRegularExpression("^\\d+-"));
-            if (path.contains("/candidate-"))
-                name.clear();   // the batch's scene names it
-            const auto kept = m_store.keep(path, *desktop, shape, name, &error, options);
-            if (!kept) {
-                setMessage(error);
+    QSet<QString> historyPaths;
+    for (const auto &image : backgroundHistory())
+        historyPaths.insert(image.toMap().value("path").toString());
+    QMap<QString, QString> sources;
+    for (const auto &monitor : m_monitors) {
+        const QString path = assignments.value(monitor.name).toString();
+        if (!historyPaths.contains(path) || !QFileInfo(path).isFile()) {
+            setMessage(tr("Choose a history image for %1 before applying.").arg(monitor.name));
+            return;
+        }
+        const QString key = shapeOfMonitor(monitor.name).key();
+        if (sources.contains(key) && sources.value(key) != path) {
+            setMessage(tr("Displays with the same shape must use the same image."));
+            return;
+        }
+        sources.insert(key, path);
+    }
+    const bool versions = perScreen();
+    const QString main = sources.value(m_target.key());
+    for (const auto &source : sources)
+        if (!versions && source != main) {
+            setMessage(tr("The Oma Easel per-screen renderer is required to apply companions. No backgrounds were changed."));
+            return;
+        }
+    if (versions)
+        for (const auto &monitor : m_monitors)
+            if (!m_shown.contains(monitor.name)) {
+                setMessage(tr("The background renderer has not detected %1. Refresh displays and try again.").arg(monitor.name));
                 return;
             }
-            background = kept->exported;
-        }
-        m_preview.setBackground(background);
-        setMessage(tr("%1 is now the background.").arg(QFileInfo(background).fileName()));
-    } else {
-        const QString linkPath = m_options.preview.currentBackgroundLink.isEmpty()
-                                     ? QDir::homePath() + "/.local/state/omarchy/current/background"
-                                     : m_options.preview.currentBackgroundLink;
-        const QString current = QFileInfo(linkPath).symLinkTarget();
-        if (current.isEmpty()) {
-            setMessage(tr("Set a background on %1 first.").arg(m_target.monitors.join(", ")));
-            return;
-        }
-        if (!perScreen())
-            setMessage(tr("Saved, but your desktop shows one image on every screen. The Oma Easel plugin's renderer shows each its own."));
-        const auto kept = m_store.keep(path, *desktop, shape, {}, &error, options, current);
-        if (!kept) {
-            setMessage(error);
-            return;
-        }
-        m_preview.rescanVersions();
-        if (perScreen())
-            setMessage(tr("%1 now shows %2, as the %3 version of %4.")
-                           .arg(monitor, QFileInfo(path).fileName(), shape.ratio(), QFileInfo(current).fileName()));
+
+    endPreview();
+    QString error;
+    const Library::ExportOptions options{m_settings.exportFormat(), m_settings.exportQuality(),
+                                         m_settings.extraExportFolder(desktop->slug)};
+    const auto records = savedImages(m_paths.data + "/" + desktop->slug);
+    auto existing = [&records](const QString &candidate, const Target &shape, const QString &parent) {
+        for (const auto &record : records)
+            if (record.value("candidate").toString() == candidate
+                && record.value("variantOf").toString() == parent
+                && Target::fromJson(record.value("target").toObject()).key() == shape.key()
+                && QImageReader(record.value("exported").toString()).size() == QSize(shape.width, shape.height))
+                return record.value("exported").toString();
+        return QString();
+    };
+    QString background = existing(main, m_target, {});
+    if (background.isEmpty()) {
+        const auto kept = m_store.keep(main, *desktop, m_target, {}, &error, options);
+        if (!kept) { setMessage(error); return; }
+        background = kept->exported;
     }
-    if (desktop->slug == m_theme.slug)
-        reloadBackgrounds();
+    QHash<QString, QString> exports{{m_target.key(), background}};
+    if (versions) {
+        for (const auto &shape : m_shapes) {
+            if (shape.key() == m_target.key() || !sources.contains(shape.key()))
+                continue;
+            const QString candidate = sources.value(shape.key());
+            QString exported = existing(candidate, shape, background);
+            if (exported.isEmpty()) {
+                const auto kept = m_store.keep(candidate, *desktop, shape, {}, &error, options, background);
+                if (!kept) {
+                    reloadHistory();
+                    reloadBackgrounds();
+                    setMessage(tr("Some images were saved, but the display set was not applied. %1").arg(error));
+                    return;
+                }
+                exported = kept->exported;
+            }
+            exports.insert(shape.key(), exported);
+        }
+    }
+    reloadBackgrounds();
     reloadHistory();
-    // The renderer swaps images a moment after it's told.
-    QTimer::singleShot(600, this, &Studio::refreshMonitors);
+    if (!m_preview.applyBackground(background, versions, &error)) {
+        setMessage(error);
+        return;
+    }
+    m_expectedBackgrounds.clear();
+    for (const auto &monitor : m_monitors)
+        m_expectedBackgrounds.insert(monitor.name, versions ? exports.value(shapeOfMonitor(monitor.name).key()) : background);
+    m_applyChecks = 0;
+    m_applyingBackgrounds = true;
+    emit backgroundApplyChanged();
+    setMessage(tr("Backgrounds saved. Checking each display…"));
+    QTimer::singleShot(300, this, &Studio::verifyDisplayPlan);
+}
+
+void Studio::verifyDisplayPlan() {
+    refreshMonitors();
+    const auto actual = monitors();
+    QStringList pending;
+    for (auto it = m_expectedBackgrounds.cbegin(); it != m_expectedBackgrounds.cend(); ++it) {
+        QString shown;
+        for (const auto &value : actual)
+            if (value.toMap().value("name").toString() == it.key())
+                shown = value.toMap().value("shown").toString();
+        if (shown.isEmpty() || QFileInfo(shown).canonicalFilePath() != QFileInfo(it.value()).canonicalFilePath())
+            pending.append(it.key());
+    }
+    if (!pending.isEmpty() && ++m_applyChecks < 10) {
+        QTimer::singleShot(500, this, &Studio::verifyDisplayPlan);
+        return;
+    }
+    m_applyingBackgrounds = false;
+    emit backgroundApplyChanged();
+    setMessage(pending.isEmpty() ? tr("Background and companions applied to every display.")
+                                 : tr("Images were saved, but these displays did not confirm the new background: %1.").arg(pending.join(", ")));
 }
 
 void Studio::setScene(const QString &scene) {
@@ -529,7 +652,7 @@ QVariantList Studio::activity() const {
     return list;
 }
 
-// Ready candidates that haven't been kept. They stay in the history drawer,
+// Ready candidates that haven't been kept. They stay in history,
 // so quitting only takes them off the screen, not off the disk.
 int Studio::unkept() const {
     int count = 0;
@@ -585,13 +708,12 @@ void Studio::reloadBackgrounds() {
 // which candidates were kept and as what.
 QHash<QString, QString> Studio::keptCandidates() const {
     QHash<QString, QString> kept;
-    // Versions for other screen shapes keep their sidecars in shape folders.
-    QDirIterator it(m_paths.data + "/" + m_theme.slug, {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        QFile file(it.next());
-        if (!file.open(QIODevice::ReadOnly))
+    // A history image can be applied to a different desktop theme. Count that
+    // save too, so returning to its batch does not offer to keep it again.
+    for (const auto &sidecar : savedImages(m_paths.data)) {
+        const QString candidate = sidecar.value("candidate").toString();
+        if (kept.contains(candidate) && sidecar.contains("variantOf"))
             continue;
-        const QJsonObject sidecar = QJsonDocument::fromJson(file.readAll()).object();
         kept.insert(sidecar.value("candidate").toString(), sidecar.value("exported").toString());
     }
     return kept;
@@ -626,11 +748,22 @@ void Studio::reloadHistory() {
                                    {"candidates", images}});
     }
     m_history = history;
+    bool changed = false;
+    for (auto &candidate : m_candidates) {
+        const QString exported = kept.value(candidate.path);
+        if (!exported.isEmpty() && (candidate.state != "kept" || candidate.keptAs != exported)) {
+            candidate.state = "kept";
+            candidate.keptAs = exported;
+            changed = true;
+        }
+    }
+    if (changed)
+        emit candidatesChanged();
     emit historyChanged();
 }
 
 // Any image can be a reference: the theme's backgrounds, candidates on
-// screen, or candidates from the history drawer.
+// screen, or candidates from history.
 void Studio::toggleReference(const QString &path) {
     if (!m_references.removeOne(path))
         m_references.append(path);

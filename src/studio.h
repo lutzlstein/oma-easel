@@ -47,11 +47,13 @@ class Studio : public QObject {
     Q_PROPERTY(bool busy READ busy NOTIFY candidatesChanged)
     Q_PROPERTY(int unkept READ unkept NOTIFY candidatesChanged)
     Q_PROPERTY(QVariantList history READ history NOTIFY historyChanged)
+    Q_PROPERTY(QVariantList backgroundHistory READ backgroundHistory NOTIFY historyChanged)
+    Q_PROPERTY(bool applyingBackgrounds READ applyingBackgrounds NOTIFY backgroundApplyChanged)
     Q_PROPERTY(QString manualPrompt READ manualPrompt NOTIFY manualPromptChanged)
     Q_PROPERTY(QString manualSteps READ manualSteps NOTIFY manualPromptChanged)
     Q_PROPERTY(QString message READ message NOTIFY messageChanged)
-    Q_PROPERTY(QString exportSize READ exportSize CONSTANT)
-    Q_PROPERTY(double aspect READ aspect CONSTANT)
+    Q_PROPERTY(QString exportSize READ exportSize NOTIFY displaysChanged)
+    Q_PROPERTY(double aspect READ aspect NOTIFY displaysChanged)
     Q_PROPERTY(int previewing READ previewing NOTIFY previewChanged)
     // The shapes of the user's screens, each its own grid when generating:
     // [{key, ratio, size, monitors, aspect, primary, enabled}].
@@ -109,6 +111,8 @@ public:
     bool busy() const;
     int unkept() const;
     QVariantList history() const { return m_history; }
+    QVariantList backgroundHistory() const;
+    bool applyingBackgrounds() const { return m_applyingBackgrounds; }
     QString manualPrompt() const { return m_manualPrompt; }
     QString manualSteps() const { return m_manualSteps; }
     QString message() const { return m_message; }
@@ -151,13 +155,10 @@ public:
     Q_INVOKABLE void toggleDisplay(const QString &key);
     // Asks the desktop what each monitor shows.
     Q_INVOKABLE void refreshMonitors();
-    // Every image in the loaded theme's library, best fits for `monitor`
-    // first: [{path, name, kind, aspect, fits}].
-    Q_INVOKABLE QVariantList imagesFor(const QString &monitor) const;
-    // Shows `path` on `monitor`. On a monitor of the main shape it becomes
-    // the background; on another it becomes the current background's
-    // version for that monitor's shape.
-    Q_INVOKABLE void assignToDisplay(const QString &monitor, const QString &path);
+    // A draft for every connected monitor, using only known history pairs.
+    // Ambiguous or missing companions are left empty for the user to choose.
+    Q_INVOKABLE QVariantMap displayPlan(const QString &path) const;
+    Q_INVOKABLE void applyDisplayPlan(const QVariantMap &assignments);
     Q_INVOKABLE void preview(int index);
     Q_INVOKABLE void endPreview();
     Q_INVOKABLE void removeBackground(const QString &path);
@@ -185,6 +186,7 @@ signals:
     void selectCandidate(int index);
     void displaysChanged();
     void monitorsChanged();
+    void backgroundApplyChanged();
     // A candidate for another shape is being kept and which background it
     // belongs to isn't known; the window asks.
     void pairNeeded(int index);
@@ -230,6 +232,7 @@ private:
     void previewDecided(bool keep);
     QHash<QString, QString> keptCandidates() const;
     void writeStatus() const;
+    void verifyDisplayPlan();
 
     void pickBackend();
 
@@ -243,6 +246,9 @@ private:
     QList<Target> m_shapes;
     QList<Monitor> m_monitors;
     QHash<QString, QString> m_shown;
+    bool m_applyingBackgrounds = false;
+    QHash<QString, QString> m_expectedBackgrounds;
+    int m_applyChecks = 0;
     mutable QHash<QString, double> m_aspects;
     double aspectOf(const QString &path) const;
     Target shapeOfMonitor(const QString &name) const;

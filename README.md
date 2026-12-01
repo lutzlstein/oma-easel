@@ -93,10 +93,10 @@ Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
 | D | Discard the selected candidate |
 | V | Vary: say what to change, or Esc for fresh takes in the same style |
 | O | Companion: the same scene composed again for your other screens |
-| M | Displays: choose the image each monitor shows |
+| M | Open the Backgrounds window to pair history images and apply a display set |
 | R | Use the selected candidate as a reference |
 | P | Preview on an empty workspace, with a prompt to keep it or go back |
-| H | History: every earlier batch for the theme, with its prompt |
+| H | Open the same Backgrounds history window |
 | ← → ↑ ↓ | Move between candidates |
 | / | Type a scene |
 | I | Import images (or drop them onto the window) |
@@ -105,7 +105,7 @@ Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
 | ? | Show the keys |
 | Q | Quit (asks first while images are generating) |
 
-Generation keeps running when you switch themes; the header shows what's running for which theme and for how long, and clicking it goes back to that batch. Candidates stay in the history drawer whether or not you keep them.
+Generation keeps running when you switch themes; the header shows what's running for which theme and for how long, and clicking it goes back to that batch. Candidates stay in history whether or not you keep them. The **Backgrounds** button opens a separate window, so browsing and pairing images does not cover the generation workspace.
 
 Backgrounds Oma Easel added are marked in the reference strip; hover one and click × to remove it from the theme. It and its master go to the trash, and if it's on the desktop, the desktop switches to another of the theme's backgrounds. Backgrounds Oma Easel didn't add can't be removed.
 
@@ -114,9 +114,13 @@ Backgrounds Oma Easel added are marked in the reference strip; hover one and cli
 ```
 oma-easel themes                         List installed themes (* marks the current one)
 oma-easel theme [theme]                  Show a theme's colors and backgrounds
-oma-easel screens                        Show monitors and the shapes backgrounds are made for
+oma-easel screens                        Show monitors, saved screens, and the shapes backgrounds are made for
+oma-easel screens add <name> <W>x<H>     Save a screen this computer can't see
+oma-easel screens remove <name>          Forget a saved screen
 oma-easel backends                       Show which ways of making images are available
 oma-easel generate [theme] --prompt "…" [--ref …] [-n 3] [--shape 9x16] [--backend codex|openai|gemini]
+oma-easel generate [theme] --companion-of <background> --shape 9x16 [-n 3]
+                                     Paint a background's scene again for another screen shape
 oma-easel prompt [theme] --prompt "…" [--ref …]
                                      Print a prompt to paste into another image platform
 oma-easel import <file>… [--theme …] [--prompt "…"] [--source "…"]
@@ -126,7 +130,7 @@ oma-easel remove <background> [--theme …]
                                      Move a background Oma Easel added to the trash
 ```
 
-Every command takes `--json` and exits 0 on success or 1 with the reason on stderr. `--ref` accepts a file path, a background file name, or its number in `oma-easel theme`.
+Every command takes `--json` and exits 0 on success or 1 with the reason on stderr. `--ref` and `--companion-of` accept a file path, a background file name (the extension can be left out), or its number in `oma-easel theme`. `keep` pairs a candidate from a `--companion-of` batch with that background on its own, so `--version-of` is only needed for other candidates.
 
 ```sh
 oma-easel generate kanagawa --prompt "a quiet mountain lake at dusk with a lone boat" --ref 1 -n 3
@@ -146,9 +150,25 @@ The largest monitor's shape is the main one: its candidates are kept as backgrou
 ~/.config/omarchy/backgrounds/<theme>/9x16/7-add-boat.webp
 ```
 
+### Saved screens
+
+Oma Easel can only ask Hyprland about the monitors plugged into this computer. To make versions for screens it can't see, such as another computer's monitors or a phone's panel, save them with their size as they show it, a rotated monitor already turned:
+
+```sh
+oma-easel screens add phone 1224x2992
+oma-easel screens add desk-portrait 1440x2560
+oma-easel generate --companion-of 7-add-boat --shape 9x21
+```
+
+A saved screen joins a connected monitor's shape when it is close enough, which can raise that shape's export size, and otherwise gets its own. It never makes the main shape while a monitor is connected, and it is never previewed or applied to: its versions are saved beside the background, ready to copy to the computer or phone that shows them. The list is kept in `~/.config/oma-easel/settings.json`.
+
 Oma Easel pairs a version with the background its companion batch was made from, or with the one main image kept from the same batch. Otherwise it asks which background it belongs to. Keeping a newer version replaces the old one, and removing a background takes its versions with it.
 
-**Displays** (`M`, or the displays button) shows your monitors as they sit on the desk, each with the image it shows now. Click a monitor, then any image in the theme's library: its backgrounds, their versions, or any candidate in the history. Images that fit the monitor's shape come first; others are cropped to fit. On the main display the image becomes the background (kept into the theme first if it isn't one of its backgrounds yet). On another display it becomes the current background's version for that display's shape, replacing any version it had. Images go into the theme on your desktop, even when the window has another theme loaded.
+**Backgrounds** (`M` or `H`) opens a separate window containing only images from the loaded theme's generation and import history. Select an image to stage a background and its known companions. Each display shows its proposed image, shape, and current background. Companion cards identify the background they belong to; generated companion batches and saved versions retain their links across sessions.
+
+If several unsaved companions fit the same display, the window leaves that choice empty. Click **Choose** on the display, then select a history image to pair with the main background. **Use main image** explicitly fills that display with a crop of the main image. Displays with the same shape share one choice, matching the renderer's version folders.
+
+**Apply to all displays** saves the main image and its companions under the same background name in the desktop theme, clears temporary preview overrides, and asks the renderer to reload them. It checks what each display actually shows before reporting success. Different images require the Oma Easel per-screen renderer; without it, a single image can still be applied across all displays. The window retains **Open batch** and **Reference** actions for working with earlier images.
 
 **Companion** (`O`) takes one candidate and paints the same scene again for each of your other shapes, using it as the reference. That gives a matched pair, where two separate grids from one prompt would drift apart.
 

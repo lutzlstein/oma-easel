@@ -79,11 +79,18 @@ Target fit(const QList<Monitor> &group) {
 }
 }
 
-QList<Target> Screens::shapes(const QList<Monitor> &monitors) {
-    QList<Monitor> sorted = monitors;
-    std::stable_sort(sorted.begin(), sorted.end(), [](const Monitor &a, const Monitor &b) {
-        return qint64(a.width) * a.height > qint64(b.width) * b.height;
-    });
+QList<Target> Screens::shapes(const QList<Monitor> &monitors, const QList<Monitor> &saved) {
+    auto largestFirst = [](QList<Monitor> list) {
+        std::stable_sort(list.begin(), list.end(), [](const Monitor &a, const Monitor &b) {
+            return qint64(a.width) * a.height > qint64(b.width) * b.height;
+        });
+        return list;
+    };
+    // Connected monitors come first, so one of them sets the main shape.
+    QList<Monitor> sorted = largestFirst(monitors);
+    for (const Monitor &screen : largestFirst(saved))
+        if (screen.width > 0 && screen.height > 0)
+            sorted << screen;
     QList<QList<Monitor>> groups;
     for (const Monitor &monitor : sorted) {
         const double aspect = double(monitor.width) / monitor.height;
@@ -119,6 +126,18 @@ QList<Target> Screens::shapes(const QList<Monitor> &monitors) {
     for (int i = 1; i < shapes.size(); ++i)
         shapes.first().cropped << shapes.at(i).monitors;
     return shapes;
+}
+
+std::optional<QSize> Screens::parseSize(const QString &text) {
+    const QStringList parts = text.trimmed().toLower().split('x');
+    if (parts.size() != 2)
+        return std::nullopt;
+    bool wide = false, high = false;
+    const int width = parts.at(0).toInt(&wide);
+    const int height = parts.at(1).toInt(&high);
+    if (!wide || !high || width < 64 || height < 64 || width > 32768 || height > 32768)
+        return std::nullopt;
+    return QSize(width, height);
 }
 
 QString Screens::ratioLabel(double aspect) {

@@ -85,12 +85,13 @@ QString Backends::preferred(const QList<BackendStatus> &statuses) {
 
 // Kept generic on purpose: naming each platform's buttons would go stale as
 // soon as one of them changes.
-QString Backends::manualSteps(const QString &themeSlug, int referenceCount) {
+QString Backends::manualSteps(const QString &themeSlug, int referenceCount, bool portrait) {
     QStringList steps;
     steps << "Open an image generator you have access to (ChatGPT, Gemini, Copilot, or similar).";
     if (referenceCount > 0)
         steps << QString("Attach the %1 reference image(s) before pasting the prompt.").arg(referenceCount);
-    steps << "Paste the prompt. If the platform lets you pick a shape, pick the widest landscape option.";
+    steps << QString("Paste the prompt. If the platform lets you pick a shape, pick the %1 option.")
+                 .arg(portrait ? "tallest portrait" : "widest landscape");
     steps << QString("Download the image, then run: oma-easel import <file> --theme %1").arg(themeSlug);
     QString text;
     for (int i = 0; i < steps.size(); ++i)

@@ -32,5 +32,5 @@ Generator *create(const QString &name, const Settings &settings, const Target &t
                   const QString &codexImages, QObject *parent, QString *error);
 QList<BackendStatus> all(const QString &codex = "codex");
 QString preferred(const QList<BackendStatus> &statuses);
-QString manualSteps(const QString &themeSlug, int referenceCount);
+QString manualSteps(const QString &themeSlug, int referenceCount, bool portrait = false);
 }

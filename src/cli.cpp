@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -50,6 +51,12 @@ bool parse(QCommandLineParser &parser, const QStringList &arguments, QString *er
     return true;
 }
 
+// Every shape a background is made for: the connected monitors' and the
+// saved screens'.
+QList<Target> allShapes(const Paths &paths) {
+    return Screens::shapes(Screens::query(), Settings(paths.settings).savedScreens());
+}
+
 std::optional<ThemeInfo> loadTheme(const ThemeLibrary &library, const QString &requested, QString *error) {
     const QString slug = requested.isEmpty() ? library.currentSlug() : requested;
     if (slug.isEmpty()) {
@@ -62,8 +69,9 @@ std::optional<ThemeInfo> loadTheme(const ThemeLibrary &library, const QString &r
     return theme;
 }
 
-// A reference is a file path, a background file name from the theme, or the
-// background's 1-based position in `oma-easel theme`.
+// A reference is a file path, a background file name from the theme (with or
+// without its extension), or the background's 1-based position in
+// `oma-easel theme`.
 QString resolveReference(const QString &reference, const ThemeInfo &theme) {
     if (QFileInfo(reference).isFile())
         return QFileInfo(reference).absoluteFilePath();
@@ -74,7 +82,14 @@ QString resolveReference(const QString &reference, const ThemeInfo &theme) {
     for (const QString &background : theme.backgrounds)
         if (QFileInfo(background).fileName() == reference)
             return background;
-    return {};
+    QString byStem;
+    for (const QString &background : theme.backgrounds)
+        if (QFileInfo(background).completeBaseName() == reference) {
+            if (!byStem.isEmpty())
+                return {};   // 1-fjord.png and 1-fjord.webp: ask for the full name
+            byStem = background;
+        }
+    return byStem;
 }
 
 // The scene, references, and finished prompt shared by `generate` and
@@ -85,19 +100,25 @@ struct Brief {
     QStringList references;
     Target target;
     QString prompt;
+    QString companionOf;   // the background recomposed, for a companion
 };
 
 std::optional<Brief> readBrief(const QCommandLineParser &parser, const Paths &paths, QString *error) {
-    const QString scene = parser.value("prompt").trimmed();
-    if (scene.isEmpty()) {
+    QString scene = parser.value("prompt").trimmed();
+    const bool companion = parser.isSet("companion-of");
+    if (scene.isEmpty() && !companion) {
         *error = "Describe the scene with --prompt \"...\".";
+        return std::nullopt;
+    }
+    if (companion && !parser.isSet("shape")) {
+        *error = "Give the screen shape to compose the companion for with --shape, as `oma-easel screens` lists them.";
         return std::nullopt;
     }
     const auto info = loadTheme(ThemeLibrary(paths), parser.positionalArguments().value(0), error);
     if (!info)
         return std::nullopt;
-    const QList<Target> shapes = Screens::shapes(Screens::query());
-    Brief brief{*info, scene, {}, shapes.first(), {}};
+    const QList<Target> shapes = allShapes(paths);
+    Brief brief{*info, scene, {}, shapes.first(), {}, {}};
     // --shape picks one of the user's other screen shapes ("9x16").
     if (parser.isSet("shape")) {
         bool found = false;
@@ -114,6 +135,25 @@ std::optional<Brief> readBrief(const QCommandLineParser &parser, const Paths &pa
             return std::nullopt;
         }
     }
+    // A companion paints this background's scene again, so it is the first
+    // reference, as in the window. A background Oma Easel made remembers its
+    // scene; any other is described by the image itself.
+    if (companion) {
+        brief.companionOf = resolveReference(parser.value("companion-of"), *info);
+        if (brief.companionOf.isEmpty() || !info->backgrounds.contains(brief.companionOf)) {
+            *error = QString("No %1 background matches \"%2\".").arg(info->name, parser.value("companion-of"));
+            return std::nullopt;
+        }
+        brief.references << brief.companionOf;
+        if (brief.scene.isEmpty()) {
+            const QString master = Library(paths).addedBackgrounds(info->slug).value(brief.companionOf);
+            QFile sidecar(QFileInfo(master).absolutePath() + "/" + QFileInfo(master).completeBaseName() + ".json");
+            if (!master.isEmpty() && sidecar.open(QIODevice::ReadOnly))
+                brief.scene = QJsonDocument::fromJson(sidecar.readAll()).object().value("scene").toString().trimmed();
+            if (brief.scene.isEmpty())
+                brief.scene = "the scene in the attached image";
+        }
+    }
     for (const QString &reference : parser.values("ref")) {
         const QString resolved = resolveReference(reference, *info);
         if (resolved.isEmpty()) {
@@ -122,7 +162,7 @@ std::optional<Brief> readBrief(const QCommandLineParser &parser, const Paths &pa
         }
         brief.references << resolved;
     }
-    brief.prompt = PromptBuilder::build(scene, info->colors, brief.references.size(), brief.target);
+    brief.prompt = PromptBuilder::build(brief.scene, info->colors, brief.references.size(), brief.target, {}, companion);
     return brief;
 }
 
@@ -133,6 +173,8 @@ void addBriefOptions(QCommandLineParser &parser) {
                              "Repeatable.", "reference"});
     parser.addOption({"shape", "Compose for one of your screen shapes, as `oma-easel screens` lists them (\"9x16\"); "
                                "the main shape when left out.", "shape"});
+    parser.addOption({"companion-of", "Paint this background's scene again for --shape: a file name or number from "
+                                      "`oma-easel theme`. --prompt is optional then.", "background"});
 }
 
 int themes(const QStringList &arguments, const Paths &paths) {
@@ -178,25 +220,52 @@ int theme(const QStringList &arguments, const Paths &paths) {
     return 0;
 }
 
-int screens(const QStringList &arguments) {
+// `screens` lists; `screens add NAME WIDTHxHEIGHT` and `screens remove NAME`
+// keep screens this computer can't see, so backgrounds get versions for them.
+int screens(const QStringList &arguments, const Paths &paths) {
     QCommandLineParser parser;
+    parser.addPositionalArgument("action", "add or remove a saved screen; left out, list screens and shapes.");
+    parser.addPositionalArgument("name", "The saved screen's name, such as \"phone\" or \"desk-portrait\".");
+    parser.addPositionalArgument("size", "For add: its size in pixels as it shows them, \"1440x2560\" for a portrait "
+                                         "monitor.");
     QString error;
     if (!parse(parser, arguments, &error))
         return failure(error);
+    Settings settings(paths.settings);
+    const QStringList positional = parser.positionalArguments();
+    const QString action = positional.value(0);
+    if (action == "add") {
+        const QString name = positional.value(1).trimmed();
+        const auto size = Screens::parseSize(positional.value(2));
+        if (name.isEmpty() || !size || positional.size() != 3)
+            return failure("Usage: oma-easel screens add NAME WIDTHxHEIGHT, as the screen shows it (\"1440x2560\").");
+        settings.saveScreen(name, size->width(), size->height());
+    } else if (action == "remove") {
+        if (positional.size() != 2 || !settings.forgetScreen(positional.value(1)))
+            return failure(QString("No saved screen called \"%1\".").arg(positional.value(1)));
+    } else if (!action.isEmpty()) {
+        return failure("Unknown screens action \"" + action + "\": use add or remove.");
+    }
+
     const QList<Monitor> monitors = Screens::query();
-    const QList<Target> shapes = Screens::shapes(monitors);
-    QJsonArray list;
+    const QList<Monitor> saved = settings.savedScreens();
+    const QList<Target> shapes = Screens::shapes(monitors, saved);
+    QJsonArray list, savedList;
     for (const Monitor &monitor : monitors)
         list.append(QJsonObject{{"name", monitor.name}, {"width", monitor.width}, {"height", monitor.height}});
+    for (const Monitor &screen : saved)
+        savedList.append(QJsonObject{{"name", screen.name}, {"width", screen.width}, {"height", screen.height}});
     if (parser.isSet("json")) {
         QJsonArray shapeList;
         for (const Target &shape : shapes)
             shapeList.append(shape.toJson());
-        printJson(QJsonObject{{"monitors", list}, {"shapes", shapeList}});
+        printJson(QJsonObject{{"monitors", list}, {"saved", savedList}, {"shapes", shapeList}});
         return 0;
     }
     for (const Monitor &monitor : monitors)
         out() << monitor.name << "  " << monitor.width << "x" << monitor.height << "\n";
+    for (const Monitor &screen : saved)
+        out() << screen.name << "  " << screen.width << "x" << screen.height << "  (saved)\n";
     for (int i = 0; i < shapes.size(); ++i)
         out() << (i == 0 ? "Main shape " : "Also      ") << shapes.at(i).key() << "  exports at " << shapes.at(i).width
               << "x" << shapes.at(i).height << " for " << shapes.at(i).monitors.join(", ") << "\n";
@@ -244,7 +313,7 @@ int generate(const QStringList &arguments, const Paths &paths) {
         return failure("No image generator is set up. Use `oma-easel prompt` to get a prompt for another image platform, "
                        "then `oma-easel import` the result.");
 
-    const QJsonObject batchInfo{{"scene", scene},
+    QJsonObject batchInfo{{"scene", scene},
                                 {"prompt", prompt},
                                 {"references", QJsonArray::fromStringList(references)},
                                 {"backend", backend},
@@ -252,6 +321,8 @@ int generate(const QStringList &arguments, const Paths &paths) {
                                 {"theme", info->slug},
                                 {"target", target.toJson()},
                                 {"createdAt", QDateTime::currentDateTime().toString(Qt::ISODate)}};
+    if (!brief->companionOf.isEmpty())
+        batchInfo.insert("companionOf", brief->companionOf);
     const Library library(paths);
     const QString batch = library.createBatch(info->slug, batchInfo, &error);
     if (batch.isEmpty())
@@ -328,7 +399,7 @@ int prompt(const QStringList &arguments, const Paths &paths) {
     const auto brief = readBrief(parser, paths, &error);
     if (!brief)
         return failure(error);
-    const QString steps = Backends::manualSteps(brief->theme.slug, brief->references.size());
+    const QString steps = Backends::manualSteps(brief->theme.slug, brief->references.size(), brief->target.portrait());
     if (parser.isSet("json")) {
         printJson(QJsonObject{{"theme", brief->theme.slug},
                               {"scene", brief->scene},
@@ -410,12 +481,18 @@ int keep(const QStringList &arguments, const Paths &paths) {
     if (!info)
         return failure(error);
 
-    const Target target = Library::targetFor(candidate, Screens::shapes(Screens::query()).first());
+    const QList<Target> shapes = allShapes(paths);
+    const Target target = Library::targetFor(candidate, shapes.first());
     QString versionOf;
     if (parser.isSet("version-of")) {
         versionOf = resolveReference(parser.value("version-of"), *info);
         if (versionOf.isEmpty())
             return failure(QString("No %1 background matches \"%2\".").arg(info->name, parser.value("version-of")));
+    } else if (target.key() != shapes.first().key()) {
+        // A companion made with --companion-of pairs with its background.
+        const QString source = Library::readBatch(QFileInfo(candidate).absolutePath()).value("companionOf").toString();
+        if (info->backgrounds.contains(source))
+            versionOf = source;
     }
     const auto kept = Library(paths).keep(candidate, *info, target, parser.value("name"), &error, ExportOptions(), versionOf);
     if (!kept)
@@ -465,10 +542,14 @@ QString Cli::usage() {
            "  open [theme]           Open the window (the default)\n"
            "  themes                 List installed Omarchy themes\n"
            "  theme [theme]          Show a theme's colors and backgrounds\n"
-           "  screens                Show monitors and the shapes backgrounds are made for\n"
+           "  screens                Show monitors, saved screens, and the shapes backgrounds are made for\n"
+           "  screens add NAME WxH   Save a screen this computer can't see, so backgrounds get its shape\n"
+           "  screens remove NAME    Forget a saved screen\n"
            "  backends               Show which ways of making images are available\n"
            "  generate [theme] --prompt \"...\" [--ref ...] [-n 3]\n"
            "                         Generate candidate backgrounds\n"
+           "  generate [theme] --companion-of <background> --shape 9x16\n"
+           "                         Paint a background's scene again for another screen shape\n"
            "  prompt [theme] --prompt \"...\" [--ref ...]\n"
            "                         Print a prompt to paste into another image platform\n"
            "  import <file>... [--theme ...] [--prompt \"...\"]\n"
@@ -491,7 +572,7 @@ int Cli::run(const QStringList &arguments, const Paths &paths) {
     if (command == "theme")
         return theme(rest, paths);
     if (command == "screens")
-        return screens(rest);
+        return screens(rest, paths);
     if (command == "backends")
         return backends(rest);
     if (command == "generate")

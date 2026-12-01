@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QVariantMap>
 
+#include "screens.h"
+
 // What the user chose in the models & export menu, kept in
 // ~/.config/oma-easel/settings.json. API keys are not here; they live in the
 // desktop keyring (see KeyStore).
@@ -27,6 +29,13 @@ public:
     // Screen shapes ("9x16") the user turned off in the generate bar.
     QStringList skippedShapes() const { return m_skippedShapes; }
     void setSkippedShapes(const QStringList &keys);
+    // Screens this computer can't see, kept so their shapes get versions:
+    // name and size in pixels as the screen shows them (rotated already).
+    QList<Monitor> savedScreens() const { return m_savedScreens; }
+    // Adds a screen, or resizes the one with the same name.
+    void saveScreen(const QString &name, int width, int height);
+    // False when no saved screen has this name.
+    bool forgetScreen(const QString &name);
 
     void setBackend(const QString &backend);
     void setOpenaiModel(const QString &model);
@@ -52,4 +61,5 @@ private:
     int m_exportQuality = 85;
     QVariantMap m_extraFolders;
     QStringList m_skippedShapes;
+    QList<Monitor> m_savedScreens;
 };

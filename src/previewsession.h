@@ -40,6 +40,8 @@ public:
     // Asks the renderer to look for new versions, after one is kept.
     void rescanVersions() const;
     void setBackground(const QString &image);
+    // Applies a saved set in order, and reports command failures to the UI.
+    bool applyBackground(const QString &image, bool versions, QString *error) const;
     void finish(bool keep);
 
     static int emptyWorkspace(const QByteArray &workspacesJson);

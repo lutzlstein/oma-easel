@@ -1,4 +1,4 @@
-QT += core gui testlib dbus network
+QT += core gui testlib dbus network qml quick quickcontrols2
 CONFIG += c++17 testcase
 TARGET = oma_easel_tests
 TEMPLATE = app
@@ -11,3 +11,5 @@ HEADERS += ../src/paths.h ../src/themelibrary.h ../src/screens.h ../src/promptbu
 SOURCES += oma_easel_tests.cpp ../src/paths.cpp ../src/themelibrary.cpp ../src/screens.cpp \
            ../src/promptbuilder.cpp ../src/codexgenerator.cpp ../src/library.cpp ../src/backends.cpp ../src/settings.cpp ../src/keystore.cpp ../src/apigenerators.cpp \
            ../src/portalfilepicker.cpp ../src/previewsession.cpp ../src/studio.cpp ../src/theme.cpp ../src/translator.cpp
+
+RESOURCES += ../src/resources.qrc

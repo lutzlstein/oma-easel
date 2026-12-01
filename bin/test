@@ -7,4 +7,4 @@ cd "$ROOT/build/tests"
 
 qmake6 "$ROOT/tests/oma_easel_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./oma_easel_tests
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME= ./oma_easel_tests
