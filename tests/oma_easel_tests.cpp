@@ -1169,6 +1169,55 @@ private slots:
         QCOMPARE(QFileInfo(again->master).fileName(), QString("3-second.png"));
     }
 
+    void glassyWindowsFollowOmarchysToggle()
+    {
+        QTemporaryDir dir;
+        const QString current = dir.filePath("state/omarchy/current");
+        const QString toggle = dir.filePath("state/omarchy/toggles/hypr/window-glassy.lua");
+        write(current + "/theme/colors.toml", "accent = \"#81a1c1\"\nbackground = \"#2e3440\"\n");
+        Theme theme(current, nullptr, "true");
+        QVERIFY(!theme.glassy());
+        QCOMPARE(theme.glassAlpha(), 0.65);
+
+        // Turned on and off while the app runs, before the toggles folder exists.
+        write(toggle, "-- on\n");
+        QTRY_VERIFY(theme.glassy());
+        QVERIFY(QFile::remove(toggle));
+        QTRY_VERIFY(!theme.glassy());
+
+        // The window's own background goes see-through, at the terminals' alpha.
+        write(toggle, "-- on\n");
+        QTRY_VERIFY(theme.glassy());
+        QTemporaryDir root;
+        const Paths paths = Paths::underRoot(root.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "manual";
+        options.monitors = {{"DP-3", 120, 50}};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("screenshotOpen", "");
+        engine.rootContext()->setContextProperty("appAuthor", "test");
+        engine.rootContext()->setContextProperty("appRepository", "");
+        engine.rootContext()->setContextProperty("appSupport", "");
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        auto *backgrounds = mainWindow->findChild<QQuickWindow *>("backgroundsWindow");
+        QVERIFY(backgrounds);
+        QVERIFY(qAbs(mainWindow->color().alphaF() - 0.65) < 0.01);
+        QVERIFY(qAbs(backgrounds->color().alphaF() - 0.65) < 0.01);
+        QVERIFY(QFile::remove(toggle));
+        QTRY_COMPARE(mainWindow->color().alphaF(), 1.0);
+        QCOMPARE(backgrounds->color().alphaF(), 1.0);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents)
     {

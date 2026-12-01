@@ -184,8 +184,13 @@ void Theme::reload() {
     QString ancestor = m_directory;
     while (!QFileInfo::exists(ancestor) && ancestor != "/")
         ancestor = QFileInfo(ancestor).absolutePath();
+    // Glassy windows is a toggle file beside the current theme:
+    // ~/.local/state/omarchy/toggles/hypr/window-glassy.lua.
+    const QString state = QFileInfo(m_directory).absolutePath();
+    const QString toggles = state + "/toggles/hypr";
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
-                           m_directory + "/theme", m_directory + "/theme/colors.toml"};
+                           m_directory + "/theme", m_directory + "/theme/colors.toml",
+                           state + "/toggles", toggles};
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))
@@ -193,9 +198,11 @@ void Theme::reload() {
 
     const auto accent = readAccent(m_directory + "/theme/colors.toml");
     const auto style = readStyle(m_directory + "/theme", m_fontFamily);
-    if (accent != m_accent || style != m_style) {
+    const bool glassy = QFileInfo::exists(toggles + "/window-glassy.lua");
+    if (accent != m_accent || style != m_style || glassy != m_glassy) {
         m_accent = accent;
         m_style = style;
+        m_glassy = glassy;
         emit changed();
     }
 }
