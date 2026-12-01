@@ -56,6 +56,9 @@ int main(int argc, char *argv[]) {
     if (arguments.size() >= 3)
         studio.loadTheme(arguments.at(2));
 
+    // Glassy windows draw a see-through background, which needs an alpha
+    // channel on every window's surface.
+    QQuickWindow::setDefaultAlphaBuffer(true);
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);

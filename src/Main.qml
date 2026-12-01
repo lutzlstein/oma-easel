@@ -24,7 +24,9 @@ ApplicationWindow {
     readonly property bool short: height < 640 * s.spacing
     readonly property bool tiny: height < 480 * s.spacing
     FontLoader { id: wordmarkFont; source: "qrc:/assets/fonts/Bitcount.ttf" }
-    color: s.background
+    // Glassy windows: see-through like Omarchy's terminals, so Hyprland's
+    // blur shows behind. Popups, cards, and text stay solid.
+    color: theme.glassy ? Qt.alpha(s.background, theme.glassAlpha) : s.background
     font.family: s.fontFamily
     font.pixelSize: s.fontSize
 

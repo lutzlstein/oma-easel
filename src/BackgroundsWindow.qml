@@ -30,7 +30,9 @@ ApplicationWindow {
         assignments[m.name] && images.some(image => image.path === assignments[m.name]))
     signal openCandidate(string batch, string path)
 
-    color: s.background
+    // Glassy windows: see-through like Omarchy's terminals, so Hyprland's
+    // blur shows behind. Popups, cards, and text stay solid.
+    color: theme.glassy ? Qt.alpha(s.background, theme.glassAlpha) : s.background
     font.family: s.fontFamily
     font.pixelSize: s.fontSize
 
