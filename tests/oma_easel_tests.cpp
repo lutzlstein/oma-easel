@@ -125,6 +125,70 @@ private slots:
         QCOMPARE(Target::fromJson(mixed.at(1).toJson()).key(), QString("9x16"));
     }
 
+    void savedScreensAddShapesButNeverTheMainOne()
+    {
+        // A laptop and a 16:9 monitor connected; another computer's monitors
+        // and a phone's two panels saved. The ultrawide is the largest screen
+        // of all, but a connected monitor still sets the main shape.
+        const QList<Target> shapes = Screens::shapes(
+            {{"eDP-2", 2560, 1600}, {"HDMI-A-1", 2560, 1440}},
+            {{"tv", 3840, 2160}, {"desk-wide", 3440, 1440}, {"desk-portrait", 1440, 2560},
+             {"phone", 1224, 2992}, {"phone-cover", 1080, 1272}});
+        QStringList keys;
+        for (const Target &shape : shapes)
+            keys << shape.key();
+        QCOMPARE(keys, QStringList({"16x9", "21x9", "9x16", "9x21", "4x5"}));
+        // A saved screen close to a connected one shares its shape and sizes it.
+        QCOMPARE(shapes.first().monitors, QStringList({"eDP-2", "HDMI-A-1", "tv"}));
+        QCOMPARE(shapes.first().width, 3840);
+        QCOMPARE(shapes.at(3).monitors, QStringList({"phone"}));
+        QCOMPARE(shapes.at(3).width, 1224);
+        QCOMPARE(shapes.at(3).height, 2992);
+        QVERIFY(shapes.first().cropped.contains("phone-cover"));
+
+        // Without saved screens nothing changes; without monitors the
+        // largest saved screen leads.
+        QCOMPARE(Screens::shapes({{"A", 1920, 1080}}, {}).size(), 1);
+        QCOMPARE(Screens::shapes({}, {{"phone", 1224, 2992}}).first().key(), QString("9x21"));
+        // A malformed saved screen is ignored.
+        QCOMPARE(Screens::shapes({{"A", 1920, 1080}}, {{"broken", 0, 100}}).size(), 1);
+    }
+
+    void parsesScreenSizes()
+    {
+        QCOMPARE(*Screens::parseSize("1440x2560"), QSize(1440, 2560));
+        QCOMPARE(*Screens::parseSize(" 3440X1440 "), QSize(3440, 1440));
+        for (const char *bad : {"", "1440", "1440x", "x2560", "1440x2560x3", "-1x100", "10x10", "ax b", "99999x100"})
+            QVERIFY2(!Screens::parseSize(bad), bad);
+    }
+
+    void studioMakesVersionsForSavedScreens()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        {
+            Settings settings(paths.settings);
+            settings.saveScreen("phone", 1224, 2992);
+        }
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "manual";
+        options.monitors = {{"DP-3", 3440, 1440}};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+
+        // The phone gets a shape to generate for, but it is no display to
+        // preview on or apply to.
+        QStringList keys;
+        for (const QVariant &shape : studio.displays())
+            keys << shape.toMap().value("key").toString();
+        QCOMPARE(keys, QStringList({"21x9", "9x21"}));
+        QCOMPARE(studio.monitors().size(), 1);
+        QCOMPARE(studio.monitors().first().toMap().value("name").toString(), QString("DP-3"));
+    }
+
     void portraitPromptsAndCompanions()
     {
         const Target portrait{1440, 2560, {}};
@@ -994,6 +1058,22 @@ private slots:
         QCOMPARE(again.exportFormat(), QString("jpeg"));
         QCOMPARE(again.exportQuality(), 100);
         QCOMPARE(again.extraExportFolder("nord"), dir.filePath("repo/backgrounds"));
+
+        // Saved screens keep their order; saving a name again resizes it.
+        again.saveScreen("phone", 1080, 2400);
+        again.saveScreen(" desk-portrait ", 1440, 2560);
+        again.saveScreen("phone", 1224, 2992);
+        again.saveScreen("", 100, 100);  // no name; ignored
+        {
+            Settings reread(file);
+            QCOMPARE(reread.savedScreens().size(), 2);
+            QCOMPARE(reread.savedScreens().at(0).name, QString("phone"));
+            QCOMPARE(reread.savedScreens().at(0).width, 1224);
+            QCOMPARE(reread.savedScreens().at(1).name, QString("desk-portrait"));
+            QVERIFY(reread.forgetScreen("phone"));
+            QVERIFY(!reread.forgetScreen("phone"));
+        }
+        QCOMPARE(Settings(file).savedScreens().size(), 1);
         again.setGeminiModel("");
         QCOMPARE(again.geminiModel(), QString(Settings::defaultGeminiModel));
     }

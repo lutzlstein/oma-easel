@@ -34,7 +34,7 @@ Studio::Studio(const Paths &paths, const Options &options, QObject *parent)
     else if (m_options.target)
         m_shapes = {*m_options.target};
     else
-        m_shapes = Screens::shapes(m_monitors);
+        m_shapes = Screens::shapes(m_monitors, m_settings.savedScreens());
     m_target = m_shapes.first();
 
     if (!m_options.backend.isEmpty())
@@ -324,7 +324,7 @@ QString Studio::desktopThemeName() const {
 void Studio::refreshMonitors() {
     if (m_options.monitors.isEmpty() && m_options.shapes.isEmpty() && !m_options.target) {
         m_monitors = Screens::query();
-        m_shapes = Screens::shapes(m_monitors);
+        m_shapes = Screens::shapes(m_monitors, m_settings.savedScreens());
         m_target = m_shapes.first();
         emit displaysChanged();
     }
