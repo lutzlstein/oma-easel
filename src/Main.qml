@@ -851,7 +851,12 @@ ApplicationWindow {
             win.raise()
             win.requestActivate()
         }
+        onOpenDisplays: displaysWindow.open()
+        onOpenThemes: themesWindow.open()
     }
+
+    DisplaysWindow { id: displaysWindow }
+    ThemesWindow { id: themesWindow }
 
     // Vary asks what to change. Enter varies with that change; dismissing it
     // varies the usual way, with the candidate as the only style reference.

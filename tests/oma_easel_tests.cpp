@@ -775,7 +775,7 @@ private slots:
         QVERIFY(!studio.applyingBackgrounds());
     }
 
-    void backgroundWindowStagesPairsAndIsolatesKeys()
+    void backgroundWindowSelectsAndIsolatesKeys()
     {
         QTemporaryDir dir;
         const Paths paths = Paths::underRoot(dir.path());
@@ -826,12 +826,8 @@ private slots:
         QTest::qWait(100);
         const auto point = gallery->mapToScene(QPointF(60, 40)).toPoint();
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
-        auto assignments = [window] {
-            const auto value = window->property("assignments");
-            return value.metaType() == QMetaType::fromType<QJSValue>() ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
-        };
-        QTRY_COMPARE(assignments().value("DP-3").toString(), main);
-        QCOMPARE(assignments().value("DP-2").toString(), companion);
+        // One selection at a time: the first history image is the newest batch's.
+        QTRY_COMPARE(window->property("selectedPath").toString(), companion);
         QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord")); // Selection does not apply.
         QTest::keyClick(window, Qt::Key_D);
         QCOMPARE(studio.candidates().size(), 1); // Main-window discard shortcut stays local.
