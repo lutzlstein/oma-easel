@@ -608,6 +608,12 @@ ApplicationWindow {
         }
     }
 
+    SpinnerClock {
+        id: generationClock
+        host: win
+        busy: studio.candidates.some(c => c.state === "pending")
+    }
+
     // One candidate in the batch, with its actions on hover or selection.
     component CandidateTile: Item {
                     id: cell
@@ -639,12 +645,22 @@ ApplicationWindow {
                             asynchronous: true
                             cache: false
                         }
-                        OText {
-                            anchors.centerIn: parent
+                        Item {
                             visible: modelData.state === "pending"
-                            text: qsTr("generating") + ".".repeat(dots.count)
-                            muted: true
-                            Timer { id: dots; property int count: 1; interval: 450; repeat: true; running: parent.visible; onTriggered: count = count % 3 + 1 }
+                            anchors.fill: parent
+                            anchors.margins: 2
+                            GenerationSkeleton {
+                                clock: generationClock
+                                ink: s.controlColor
+                                labelWidth: caption.visible ? caption.width + 32 : 0
+                                labelHeight: caption.height + 20
+                            }
+                            OText {
+                                id: caption
+                                anchors.centerIn: parent
+                                visible: parent.height > 56 && parent.width > implicitWidth + 32
+                                text: qsTr("generating")
+                            }
                         }
                         OText {
                             anchors.fill: parent
