@@ -162,6 +162,18 @@ ApplicationWindow {
     property int target: 0
     property int selected: initial[0]
     property int previous: Math.min(1, pics.length - 1)
+    // The result the wipe compares the selection with: the last other result
+    // chosen in the batch.
+    property int partner: -1
+    readonly property bool hasBatch: results.length > 0 || jobs.length > 0 || cells.length > 0
+    readonly property bool wiping: view === 3 && wipe && results.length > 1
+    readonly property int wipeOther: results.includes(partner) && partner !== selected ? partner : results.find(r => r !== selected) ?? selected
+    function showCompare() {
+        if (hasBatch)
+            view = 3;
+        else
+            notify("Generate a batch to compare its results");
+    }
     readonly property var initial: screens.map(m => {
         let best = 0, diff = Infinity;
         for (let i = 1; i < dataSet.images.length; i++) {
@@ -217,6 +229,8 @@ ApplicationWindow {
     function choose(i) {
         if (i !== selected)
             previous = selected;
+        if (i !== selected && results.includes(i) && results.includes(selected))
+            partner = selected;
         selected = i;
     }
     function assign(i, j) {
@@ -427,7 +441,7 @@ ApplicationWindow {
         ["Next display", "Alt+D", () => nextDisplay()],
         ["Toggle favorite", "Alt+F", () => favorites = toggle(favorites, selected)],
         ["Toggle reference", "Alt+R", () => refs = toggle(refs, selected)],
-        ["Compare with previous", "Alt+C", () => view = 2],
+        ["Compare the latest batch", "Alt+C", () => showCompare()],
         ["Preview on the desktop", "Ctrl+P", () => previewStaged()],
         ["Revert preview", "Ctrl+R", () => revertPreview()],
         ["Apply", "Ctrl+Shift+Enter", () => applyStaged()],
@@ -513,7 +527,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Alt+C"
-        onActivated: view = 2
+        onActivated: showCompare()
     }
     Shortcut {
         sequence: "Ctrl+P"
@@ -809,11 +823,12 @@ ApplicationWindow {
                         Layout.margins: 10
                         spacing: 1
                         Repeater {
-                            model: results.length || jobs.length || cells.length ? ["Desktop", "Image", "Compare", "Results"] : ["Desktop", "Image", "Compare"]
+                            // Compare is the latest batch, so it shows once there is one.
+                            model: hasBatch ? [["Desktop", 0], ["Image", 1], ["Compare", 3]] : [["Desktop", 0], ["Image", 1]]
                             Btn {
-                                text: modelData
-                                active: view === index
-                                onClicked: view = index
+                                text: modelData[0]
+                                active: view === modelData[1]
+                                onClicked: view = modelData[1]
                             }
                         }
                         Item {
@@ -924,7 +939,7 @@ ApplicationWindow {
                         }
                         Item {
                             id: split
-                            visible: view === 2 && wipe
+                            visible: wiping
                             anchors.fill: parent
                             property real fraction: 0.5
                             Art {
@@ -940,7 +955,7 @@ ApplicationWindow {
                                 Art {
                                     width: split.width
                                     height: split.height
-                                    art: previous
+                                    art: wipeOther
                                     scale: zoom
                                     fillMode: Image.PreserveAspectFit
                                 }
@@ -959,7 +974,7 @@ ApplicationWindow {
                             }
                         }
                         GridLayout {
-                            visible: view === 3 || (view === 2 && !wipe)
+                            visible: view === 3 && !wiping
                             anchors.fill: parent
                             anchors.margins: 12
                             columns: view === 3 && (making ? cells.length : pendingGrid ? jobs[0].batch.length : results.length) === 1 ? 1 : 2
@@ -1024,6 +1039,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         anchors.margins: 5
                                         art: Math.max(0, modelData.art)
+                                        scale: zoom
                                         fillMode: Image.PreserveAspectFit
                                     }
                                     MouseArea {
@@ -1035,7 +1051,7 @@ ApplicationWindow {
                                 }
                             }
                             Repeater {
-                                model: view === 2 ? [previous, selected] : view === 3 && !pendingGrid && !making ? results : []
+                                model: view === 3 && !pendingGrid && !making ? results : []
                                 Rectangle {
                                     Layout.fillHeight: true
                                     Layout.fillWidth: true
@@ -1048,7 +1064,7 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         anchors.margins: 5
                                         art: modelData
-                                        scale: view === 2 ? zoom : 1
+                                        scale: zoom
                                         fillMode: Image.PreserveAspectFit
                                     }
                                     MouseArea {
@@ -1086,12 +1102,12 @@ ApplicationWindow {
                             Layout.fillWidth: true
                         }
                         Btn {
-                            visible: view === 2
-                            text: wipe ? "Side" : "Wipe"
+                            visible: view === 3 && results.length > 1
+                            text: wipe ? "Grid" : "Wipe"
                             onClicked: wipe = !wipe
                         }
                         Btn {
-                            visible: view === 2
+                            visible: view === 3 && results.length > 0
                             text: zoom + "×"
                             onClicked: zoom = zoom === 3 ? 1 : zoom + 1
                         }
