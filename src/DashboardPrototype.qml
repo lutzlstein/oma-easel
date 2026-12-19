@@ -14,7 +14,7 @@ ApplicationWindow {
     minimumHeight: 480
     readonly property var dataSet: (/*LOCAL_DATA*/ {})
     readonly property var themes: Object.keys(dataSet.themes)
-    property int themeIndex: 0
+    property int themeIndex: Math.max(0, themes.indexOf(dataSet.active || ""))
     readonly property string themeName: themes[themeIndex]
     readonly property var colors: dataSet.themes[themeName]
     readonly property color bg: colors.background || "#101416"
@@ -817,17 +817,27 @@ ApplicationWindow {
                         }
                     }
                     Rule {}
+                    Section {
+                        visible: !compact || page === 2
+                        text: "Backgrounds"
+                        Layout.leftMargin: 18
+                        Layout.topMargin: 9
+                    }
                     RowLayout {
                         visible: !compact || page === 2
                         Layout.fillWidth: true
                         Layout.margins: 9
+                        Layout.topMargin: 3
                         spacing: 1
+                        // Tab order differs from the filter codes: 0 all, 1 theme,
+                        // 2 stars, 3 sets, 4 results, 5 imports.
                         Repeater {
-                            model: work.width > 730 ? ["Library", "Theme", "Stars", "Sets", "Results", "Imports"] : ["Library", "Theme", "Stars", "Sets"]
+                            model: work.width > 730 ? [["Theme", 1], ["Stars", 2], ["Sets", 3], ["All", 0], ["Results", 4], ["Imports", 5]]
+                                                    : [["Theme", 1], ["Stars", 2], ["Sets", 3], ["All", 0]]
                             Btn {
-                                text: modelData
-                                active: filter === index
-                                onClicked: filter = index
+                                text: modelData[0]
+                                active: filter === modelData[1]
+                                onClicked: filter = modelData[1]
                             }
                         }
                         Item {

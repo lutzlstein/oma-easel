@@ -133,7 +133,9 @@ QVariantMap DesktopBridge::collect() const {
                 sets << set;
         }
 
-    return {{"themes", themes},
+    // A map's keys come out sorted, so the active theme is named.
+    return {{"active", active},
+            {"themes", themes},
             {"sets", sets},
             {"images", images},
             {"origins", origins},
