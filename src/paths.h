@@ -9,8 +9,9 @@ struct Paths {
     QString stockThemes;       // $OMARCHY_PATH/themes
     QString userBackgrounds;   // ~/.config/omarchy/backgrounds
     QString currentThemeName;  // ~/.local/state/omarchy/current/theme.name
-    QString cache;             // ~/.cache/oma-easel, for candidates that may be thrown away
+    QString cache;             // ~/.cache/oma-easel, where candidates lived before the artwork library
     QString data;              // ~/.local/share/oma-easel, for kept lossless masters
+    QString artwork;           // ~/.local/share/oma-easel/artwork, every generation kept for good
     QString codexImages;       // ~/.codex/generated_images
     QString settings;          // ~/.config/oma-easel/settings.json
     QString status;            // $XDG_RUNTIME_DIR/oma-easel/status.json, read by the companion plugin

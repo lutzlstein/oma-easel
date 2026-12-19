@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -27,7 +28,7 @@ Library::Library(const Paths &paths, const QString &magick) : m_paths(paths), m_
 
 QString Library::createBatch(const QString &themeSlug, const QJsonObject &info, QString *error) const {
     const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-zzz");
-    const QString batch = m_paths.cache + "/" + themeSlug + "/" + stamp;
+    const QString batch = m_paths.artwork + "/" + themeSlug + "/" + stamp;
     if (!QDir().mkpath(batch) || !writeJson(batch + "/batch.json", info)) {
         if (error)
             *error = "Could not create the candidate folder " + batch;
@@ -69,6 +70,13 @@ void Library::recordShape(const QString &candidate, const Target &target) {
 QStringList Library::importInto(const QString &batch, const QStringList &files, QString *error) {
     int index = QDir(batch).entryList({"candidate-*.png"}, QDir::Files).size();
     QStringList imported;
+    QJsonObject info = readBatch(batch);
+    QJsonObject sources = info.value("imports").toObject();
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODate);
+    auto record = [&] {
+        info.insert("imports", sources);
+        writeJson(batch + "/batch.json", info);
+    };
     for (const QString &file : files) {
         const QImage image(file);
         if (image.isNull()) {
@@ -78,13 +86,84 @@ QStringList Library::importInto(const QString &batch, const QStringList &files, 
         }
         const QString candidate = candidatePath(batch, index++);
         if (!image.save(candidate, "PNG")) {
+            record();
             if (error)
                 *error = "Could not write " + candidate;
             return {};
         }
+        sources.insert(QFileInfo(candidate).fileName(),
+                       QJsonObject{{"source", QFileInfo(file).absoluteFilePath()}, {"importedAt", now}});
         imported << candidate;
     }
+    record();
     return imported;
+}
+
+namespace {
+bool copyFolder(const QString &from, const QString &to) {
+    if (!QDir().mkpath(to))
+        return false;
+    QDirIterator it(from, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString file = it.next();
+        const QString target = to + "/" + QDir(from).relativeFilePath(file);
+        if (!QDir().mkpath(QFileInfo(target).absolutePath()) || (!QFileInfo::exists(target) && !QFile::copy(file, target)))
+            return false;
+    }
+    return true;
+}
+}
+
+int Library::migrateCache(const Paths &paths) {
+    const QString marker = paths.artwork + "/.migrated-from-cache";
+    if (QFileInfo::exists(marker) || !QDir().mkpath(paths.artwork))
+        return 0;
+    QList<QPair<QString, QString>> moved;
+    const QDir cache(paths.cache);
+    for (const QString &theme : cache.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        const QDir themeFolder(cache.filePath(theme));
+        for (const QString &stamp : themeFolder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+            const QString from = themeFolder.filePath(stamp);
+            const QString to = paths.artwork + "/" + theme + "/" + stamp;
+            // Only batches; Qt's own caches share the folder.
+            if (!QFileInfo(from + "/batch.json").isFile() || QFileInfo::exists(to))
+                continue;
+            if (!QDir().mkpath(paths.artwork + "/" + theme))
+                continue;
+            if (QDir().rename(from, to) || copyFolder(from, to))
+                moved.append({from + "/", to + "/"});
+        }
+        // Emptied theme folders go; rmdir leaves any with files in them.
+        QDir().rmdir(themeFolder.absolutePath());
+    }
+
+    // Masters, sets and batches record candidate paths; point them at the
+    // library so kept candidates still show as kept.
+    if (!moved.isEmpty()) {
+        QDirIterator it(paths.data, {"*.json"}, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            QFile file(it.next());
+            if (!file.open(QIODevice::ReadOnly))
+                continue;
+            QString text = QString::fromUtf8(file.readAll());
+            file.close();
+            const QString before = text;
+            if (text.contains(paths.cache + "/"))
+                for (const auto &[from, to] : moved)
+                    text.replace(from, to);
+            if (text != before) {
+                QSaveFile out(file.fileName());
+                if (out.open(QIODevice::WriteOnly)) {
+                    out.write(text.toUtf8());
+                    out.commit();
+                }
+            }
+        }
+    }
+    writeJson(marker, QJsonObject{{"from", paths.cache},
+                                  {"batches", int(moved.size())},
+                                  {"at", QDateTime::currentDateTime().toString(Qt::ISODate)}});
+    return int(moved.size());
 }
 
 // "Misty harbor at dawn, fishing boats" becomes "misty-harbor-dawn-fishing-boats".

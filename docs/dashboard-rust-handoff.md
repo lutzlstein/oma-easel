@@ -4,7 +4,7 @@
 
 ## Where to resume
 
-The working tree contains an in-progress [QML prototype](../src/DashboardPrototype.qml), its [launcher](../bin/prototype), and the [Omarchy plugin](../plugin/README.md). Preserve ongoing work. Run `bin/prototype` from the repository root. The launcher supplies local data to the QML. Review what's implemented before filling gaps. This handoff makes no claim that the prototype has passed review or testing.
+The working tree contains an in-progress [dashboard QML](../src/Dashboard.qml), its [launcher](../bin/prototype), and the [Omarchy plugin](../plugin/README.md). Preserve ongoing work. Run `bin/prototype` from the repository root. The launcher supplies local data to the QML. Review what's implemented before filling gaps. This handoff makes no claim that the prototype has passed review or testing.
 
 Keep the prototype isolated from the shipping app. Use installed themes, artwork and monitor geometry where available, with sample data for missing states. Simulate generation, saving, applying and plugin setup in memory. No paid requests or desktop changes during review.
 
@@ -21,10 +21,12 @@ Open Oma Easel on the current desktop, describe an idea, compare candidates, pic
 ## Review scenarios and production milestones
 
 1. **Prototype review.** Walk through the full loop above, an empty prompt with Surprise me, a manual pairing from the library, cancellation and a compact window. Show screenshots and the launch command. Pause for visual feedback before production integration.
-2. **Workspace.** Connect real generation, comparison, library and preview. Keep every successful candidate permanently with its prompt, palette, references, settings, lineage and batch. Index existing artwork in place, protect theme originals, and preserve existing history during migration. Support favorites, trash, bulk actions and reuse settings.
+2. **Workspace.** Make the dashboard the default window and remove `Main.qml`. Connect real generation, comparison, library and preview. Keep every successful candidate permanently with its prompt, palette, references, settings, lineage and batch. Index existing artwork in place, protect theme originals, and preserve existing history during migration. Support favorites, trash, bulk actions and reuse settings.
 3. **Composition.** Allow independent assignments even for identical monitors. The existing renderer picks by aspect ratio, so this needs a plugin change. Support manual pairing and four generation intents — recompose, extend, alternate view and complementary artwork. Default to choosing the primary before spending on companions. Offer explicit automatic generation. Stage changes until Apply. Restore the last applied set when returning to a system theme.
-4. **Creative tools.** Add reversible prompt enhancement, prompt inspection, per-reference intent, recipes and a persistent queue with bounded concurrency, retry and cancellation. Keep generation running when the window closes, show progress via the plugin or notifications and warn on explicit quit with jobs pending.
-5. **Refinement.** Verify keyboard focus, command palette, reduced motion, accessibility, responsive layouts and recovery after interruptions. Exercise app and plugin checks with `bin/test` and `plugin/tests/run`.
+4. **Creative tools.** Add prompt inspection, per-reference intent, recipes and a persistent queue with bounded concurrency, retry and cancellation. Keep generation running when the window closes, show progress via the plugin or notifications and warn on explicit quit with jobs pending.
+5. **Refinement.** Verify keyboard focus, command palette, reduced motion, accessibility, responsive layouts and recovery after interruptions. Keyboard, focus, reduced motion and app and plugin checks (`bin/test`, `plugin/tests/run`) are also part of every earlier stage.
+
+The [stage decisions](dashboard.md#stage-decisions-2026-12-19) in the dashboard doc settle the details of each milestone, including model integration (curated model list, local servers, browser sign-in first). Real Apply and theme-tied sets are implemented.
 
 ## Rust migration after the dashboard
 

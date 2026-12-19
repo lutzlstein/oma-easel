@@ -137,6 +137,13 @@ public:
     Q_INVOKABLE void setExtraExportFolder(const QString &folder);
     Q_INVOKABLE void toggleReference(const QString &path);
     Q_INVOKABLE void generate();
+    // Generates for the shape of one monitor, as the dashboard does. With a
+    // source image, `intent` says what to make of it: "remix" (the scene
+    // field is the change), "recompose", "extend", "view" or "complement".
+    // Earlier batches keep running alongside.
+    Q_INVOKABLE void generateFor(const QString &monitor, const QString &source = {}, const QString &intent = {});
+    // The scene a library image was generated from, if it was.
+    Q_INVOKABLE QString sceneOf(const QString &path) const;
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void keep(int index, const QString &name = {});
     Q_INVOKABLE void discard(int index);
@@ -218,7 +225,8 @@ private:
     QString buildPrompt(const Target &target, bool recompose = false) const;
     QJsonObject batchInfo(const QString &backend, const QList<Target> &shapes = {}, int count = 0,
                           bool recompose = false) const;
-    void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf);
+    void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
+                    const QString &parent = {});
     void startCompanion(const QString &source, const QList<Target> &shapes, const QString &scene);
     QList<Target> companionShapes(const QString &path) const;
     QList<Target> enabledShapes() const;
