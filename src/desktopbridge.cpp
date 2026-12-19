@@ -81,15 +81,17 @@ QVariantMap DesktopBridge::collect() const {
     const QString activeTheme = ThemeLibrary(m_paths).currentSlug();
     const QString active = activeTheme.isEmpty() ? QString("Gallery") : activeTheme;
     QVariantMap themes;
-    QStringList images, origins;
+    QStringList images, origins, kinds;
+    QVariantMap scenes;
     QSet<QString> seen;
-    auto add = [&](const QString &path, const QString &theme) {
+    auto add = [&](const QString &path, const QString &theme, const QString &kind) {
         const QString uri = QUrl::fromLocalFile(canonical(path)).toString();
         if (seen.contains(uri))
             return;
         seen.insert(uri);
         images << uri;
         origins << theme;
+        kinds << kind;
     };
     auto collectFolder = [&](const QString &folder, const QString &theme) {
         QStringList found;
@@ -101,11 +103,11 @@ QVariantMap DesktopBridge::collect() const {
         }
         found.sort();
         for (const QString &path : found)
-            add(path, theme);
+            add(path, theme, "theme");
     };
 
     if (QFileInfo(state + "/background").isFile())
-        add(state + "/background", active);
+        add(state + "/background", active, "theme");
     QStringList folders{state + "/theme"};
     for (const QString &base : {m_paths.userThemes, m_paths.stockThemes})
         for (const QString &entry : QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
@@ -124,6 +126,21 @@ QVariantMap DesktopBridge::collect() const {
     }
     if (themes.isEmpty() || !themes.contains(active))
         themes.insert(active, QVariantMap());
+    // The artwork library, newest generation first.
+    for (const QString &theme : QDir(m_paths.artwork).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        QStringList batches = QDir(m_paths.artwork + "/" + theme).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+        std::reverse(batches.begin(), batches.end());
+        for (const QString &stamp : batches) {
+            const QString batch = m_paths.artwork + "/" + theme + "/" + stamp;
+            const QJsonObject record = Library::readBatch(batch);
+            const QJsonObject imported = record.value("imports").toObject();
+            for (const QString &file : QDir(batch).entryList({"candidate-*.png"}, QDir::Files, QDir::Name)) {
+                add(batch + "/" + file, theme, imported.contains(file) ? "imported" : "generated");
+                if (!record.value("scene").toString().isEmpty())
+                    scenes.insert(images.last(), record.value("scene").toString());
+            }
+        }
+    }
 
     QList<Monitor> found = monitors();
     std::stable_sort(found.begin(), found.end(), [](const Monitor &a, const Monitor &b) {
@@ -153,9 +170,35 @@ QVariantMap DesktopBridge::collect() const {
             {"sets", sets},
             {"images", images},
             {"origins", origins},
+            {"kinds", kinds},
+            {"scenes", scenes},
+            {"reduceMotion", reduceMotion()},
             {"displays", displays},
             {"font", "qrc:/assets/fonts/Bitcount.ttf"},
             {"original", "qrc:/assets/logo.png"}};
+}
+
+// GNOME's switch, which GTK and Omarchy's own apps follow, or
+// OMA_EASEL_REDUCE_MOTION=1.
+bool DesktopBridge::reduceMotion() const {
+    if (qEnvironmentVariableIntValue("OMA_EASEL_REDUCE_MOTION"))
+        return true;
+    if (m_options.monitors)
+        return false;
+    QProcess process;
+    process.start("gsettings", {"get", "org.gnome.desktop.interface", "enable-animations"});
+    return process.waitForFinished(1000) && process.exitCode() == 0
+           && process.readAllStandardOutput().trimmed() == "false";
+}
+
+QVariantMap DesktopBridge::trash(const QString &image) {
+    const QString path = canonical(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
+    // Only the artwork library; theme originals and exports stay put.
+    if (!path.startsWith(canonical(m_paths.artwork) + "/"))
+        return {{"ok", false}, {"message", tr("Only generated and imported artwork can be moved to the trash.")}};
+    if (!QFile::moveToTrash(path))
+        return {{"ok", false}, {"message", tr("Could not move %1 to the trash.").arg(shortName(path))}};
+    return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}};
 }
 
 QHash<QString, QString> DesktopBridge::shown() const {

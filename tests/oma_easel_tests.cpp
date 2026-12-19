@@ -24,7 +24,6 @@
 #include "promptbuilder.h"
 #include "screens.h"
 #include "studio.h"
-#include "theme.h"
 #include "themelibrary.h"
 
 class OmaEaselTests : public QObject {
@@ -811,70 +810,6 @@ private slots:
         QVERIFY(!studio.applyingBackgrounds());
     }
 
-    void backgroundWindowSelectsAndIsolatesKeys()
-    {
-        QTemporaryDir dir;
-        const Paths paths = Paths::underRoot(dir.path());
-        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
-        write(paths.currentThemeName, "nord\n");
-        const Target wide{120, 50, {}, {"DP-3"}}, tall{50, 90, {}, {"DP-2"}};
-        const QString batch = paths.artwork + "/nord/01";
-        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", wide.toJson()}}).toJson());
-        const QString main = Library::candidatePath(batch, 0);
-        QImage image(120, 50, QImage::Format_RGB32);
-        image.fill(Qt::blue);
-        QVERIFY(image.save(main));
-        const QString companions = paths.artwork + "/nord/02";
-        write(companions + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", tall.toJson()}, {"companionOf", main}}).toJson());
-        const QString companion = Library::candidatePath(companions, 0);
-        QVERIFY(image.save(companion));
-        Studio::Options options;
-        options.detectBackends = false;
-        options.monitors = {{"DP-3", 120, 50}, {"DP-2", 50, 90}};
-        options.shapes = {wide, tall};
-        options.preview.shell = "true";
-        Studio studio(paths, options);
-        studio.openBatch(batch);
-        Theme theme(dir.path(), nullptr, "true");
-        QQuickStyle::setStyle("Basic");
-        QQmlApplicationEngine engine;
-        engine.rootContext()->setContextProperty("studio", &studio);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("screenshotOpen", "");
-        engine.rootContext()->setContextProperty("appAuthor", "test");
-        engine.rootContext()->setContextProperty("appRepository", "");
-        engine.rootContext()->setContextProperty("appSupport", "");
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        auto *window = mainWindow->findChild<QQuickWindow *>("backgroundsWindow");
-        QVERIFY(window);
-        QVERIFY(!window->isVisible());
-        QVERIFY(QMetaObject::invokeMethod(window, "open"));
-        QTRY_VERIFY(window->isVisible());
-        window->requestActivate();
-        QTRY_VERIFY(window->isActive());
-        QVERIFY(!window->transientParent());
-        auto *gallery = window->findChild<QQuickItem *>("backgroundHistoryGallery");
-        QVERIFY(gallery);
-        QTRY_COMPARE(gallery->property("count").toInt(), 2);
-        QTRY_VERIFY(gallery->width() > 0);
-        QTest::qWait(100);
-        const auto point = gallery->mapToScene(QPointF(60, 40)).toPoint();
-        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, point);
-        // One selection at a time: the first history image is the newest batch's.
-        QTRY_COMPARE(window->property("selectedPath").toString(), companion);
-        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord")); // Selection does not apply.
-        QTest::keyClick(window, Qt::Key_D);
-        QCOMPARE(studio.candidates().size(), 1); // Main-window discard shortcut stays local.
-        window->resize(460, 680);
-        QTest::qWait(50);
-        QVERIFY(gallery->width() > 0);
-        QVERIFY(gallery->height() > 0);
-        window->close();
-        QVERIFY(mainWindow->isVisible());
-    }
-
     void historyRemembersBatchesAndPrompts()
     {
         QTemporaryDir dir;
@@ -1201,53 +1136,71 @@ private slots:
         QCOMPARE(QFileInfo(again->master).fileName(), QString("3-second.png"));
     }
 
-    void glassyWindowsFollowOmarchysToggle()
+    void dashboardShowsImportsAndGenerations()
     {
         QTemporaryDir dir;
-        const QString current = dir.filePath("state/omarchy/current");
-        const QString toggle = dir.filePath("state/omarchy/toggles/hypr/window-glassy.lua");
-        write(current + "/theme/colors.toml", "accent = \"#81a1c1\"\nbackground = \"#2e3440\"\n");
-        Theme theme(current, nullptr, "true");
-        QVERIFY(!theme.glassy());
-        QCOMPARE(theme.glassAlpha(), 0.65);
-
-        // Turned on and off while the app runs, before the toggles folder exists.
-        write(toggle, "-- on\n");
-        QTRY_VERIFY(theme.glassy());
-        QVERIFY(QFile::remove(toggle));
-        QTRY_VERIFY(!theme.glassy());
-
-        // The window's own background goes see-through, at the terminals' alpha.
-        write(toggle, "-- on\n");
-        QTRY_VERIFY(theme.glassy());
-        QTemporaryDir root;
-        const Paths paths = Paths::underRoot(root.path());
+        const Paths paths = Paths::underRoot(dir.path());
         write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
         write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        QVERIFY(image.save(dir.filePath("download.png")));
+        // A generation from before this launch is in the library.
+        QString error;
+        const QString earlier = Library(paths).createBatch("nord", {{"scene", "Misty harbor"}, {"backend", "codex"}}, &error);
+        QVERIFY(image.save(Library::candidatePath(earlier, 0)));
+
         Studio::Options options;
         options.detectBackends = false;
         options.backend = "manual";
         options.monitors = {{"DP-3", 120, 50}};
         options.preview.shell = "true";
         Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+        QCOMPARE(data.value("kinds").toStringList(), QStringList({"theme", "generated"}));
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
         QQuickStyle::setStyle("Basic");
         QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
         engine.rootContext()->setContextProperty("studio", &studio);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("screenshotOpen", "");
-        engine.rootContext()->setContextProperty("appAuthor", "test");
-        engine.rootContext()->setContextProperty("appRepository", "");
-        engine.rootContext()->setContextProperty("appSupport", "");
-        engine.load(QUrl("qrc:/Main.qml"));
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
-        auto *mainWindow = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        auto *backgrounds = mainWindow->findChild<QQuickWindow *>("backgroundsWindow");
-        QVERIFY(backgrounds);
-        QVERIFY(qAbs(mainWindow->color().alphaF() - 0.65) < 0.01);
-        QVERIFY(qAbs(backgrounds->color().alphaF() - 0.65) < 0.01);
-        QVERIFY(QFile::remove(toggle));
-        QTRY_COMPARE(mainWindow->color().alphaF(), 1.0);
-        QCOMPARE(backgrounds->color().alphaF(), 1.0);
+        QObject *window = engine.rootObjects().first();
+        QVERIFY(window->property("making").toBool());
+        QVariant named;
+        QVERIFY(QMetaObject::invokeMethod(window, "label", Q_RETURN_ARG(QVariant, named), Q_ARG(QVariant, 1)));
+        QCOMPARE(named.toString(), QString("Misty harbor · 1"));
+
+        // An import is copied into the library and shows as a result.
+        studio.importFiles({dir.filePath("download.png")});
+        const QVariantList cells = window->property("cells").toList();
+        QCOMPARE(cells.size(), 1);
+        const int art = cells.first().toMap().value("art").toInt();
+        QCOMPARE(art, 2);
+        const QStringList pics = window->property("pics").toStringList();
+        QVERIFY(pics.at(art).contains("/artwork/nord/"));
+        QVariant kind;
+        QMetaObject::invokeMethod(window, "kind", Q_RETURN_ARG(QVariant, kind), Q_ARG(QVariant, art));
+        QCOMPARE(kind.toString(), QString("imported"));
+        QVERIFY(QFileInfo::exists(dir.filePath("download.png")));
+
+        // Without an image model, Generate hands over a prompt.
+        window->setProperty("count", 2);
+        QObject *scene = window->findChild<QObject *>("sceneField");
+        QVERIFY(scene);
+        scene->setProperty("text", "Northern lights over a fjord");
+        QVERIFY(QMetaObject::invokeMethod(window, "generate"));
+        QVERIFY(studio.manualPrompt().contains("Northern lights over a fjord"));
+        QCOMPARE(studio.count(), 2);
     }
 
     void dashboardAppliesEachDisplaysImage()

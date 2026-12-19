@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QUrl>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QJsonArray>
@@ -841,6 +842,65 @@ void Studio::generate() {
     startBatch(enabledShapes(), false, {});
 }
 
+QString Studio::sceneOf(const QString &path) const {
+    const QString local = QUrl(path).isLocalFile() ? QUrl(path).toLocalFile() : path;
+    return Library::readBatch(QFileInfo(local).absolutePath()).value("scene").toString();
+}
+
+void Studio::generateFor(const QString &monitor, const QString &sourceImage, const QString &intent) {
+    const Target shape = monitor.isEmpty() ? m_target : shapeOfMonitor(monitor);
+    const QString source = QUrl(sourceImage).isLocalFile() ? QUrl(sourceImage).toLocalFile() : sourceImage;
+    if (source.isEmpty()) {
+        if (m_scene.trimmed().isEmpty()) {
+            setMessage(tr("Describe a scene first."));
+            return;
+        }
+        m_change.clear();
+        if (manual()) {
+            m_batch.clear();
+            m_manualPrompt = buildPrompt(shape);
+            m_manualSteps = Backends::manualSteps(m_theme.slug, m_references.size(), shape.portrait());
+            emit manualPromptChanged();
+            setMessage(tr("Copy the prompt into an image platform, then import the result."));
+            return;
+        }
+        startBatch({shape}, false, {});
+        return;
+    }
+    if (manual()) {
+        setMessage(tr("Remixes and companions need an image model. Choose one in Settings."));
+        return;
+    }
+    // The source leads the references; the scene field holds the direction.
+    const QString direction = m_scene.trimmed();
+    QString scene = sceneOf(source);
+    if (scene.isEmpty())
+        scene = tr("the scene in the attached image");
+    m_references.removeAll(source);
+    m_references.prepend(source);
+    emit referencesChanged();
+    static const QHash<QString, QString> intents{
+        {"extend", "extend the scene beyond its edges for the new frame"},
+        {"view", "show the same place from another viewpoint"},
+        {"complement", "make a companion piece that complements it rather than repeating it"}};
+    m_scene = scene;
+    if (intent == "recompose") {
+        m_change.clear();
+        if (!direction.isEmpty())
+            m_scene = scene + ". " + direction;
+        startBatch({shape}, true, source);
+    } else {
+        QStringList change;
+        if (intents.contains(intent))
+            change << intents.value(intent);
+        if (!direction.isEmpty())
+            change << direction;
+        m_change = change.join("; ");
+        startBatch({shape}, false, intents.contains(intent) ? source : QString(), source);
+    }
+    m_change.clear();
+}
+
 // One batch with `m_count` candidates for each shape. A companion batch
 // recomposes `companionOf` for the other shapes instead of making new scenes.
 void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
@@ -1333,7 +1393,8 @@ void Studio::importFiles(const QStringList &files) {
         Library::recordShape(path, shape);
         m_candidates.append({path, "ready", {}, {}, shape});
     }
-    emit candidatesChanged();
+    // History first, so whoever reads the candidates finds their batch.
     reloadHistory();
+    emit candidatesChanged();
     setMessage(tr("Imported %n image(s).", "", imported.size()));
 }

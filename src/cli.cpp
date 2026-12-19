@@ -540,7 +540,6 @@ bool Cli::handles(const QStringList &arguments) {
 QString Cli::usage() {
     return "Usage: oma-easel [open [theme]] | oma-easel <command> [options]\n\n"
            "  open [theme]           Open the window (the default)\n"
-           "  dashboard              Open the new dashboard\n"
            "  themes                 List installed Omarchy themes\n"
            "  theme [theme]          Show a theme's colors and backgrounds\n"
            "  screens                Show monitors, saved screens, and the shapes backgrounds are made for\n"

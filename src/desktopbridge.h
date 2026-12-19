@@ -84,6 +84,9 @@ public:
     Q_INVOKABLE void preview(const QVariantList &assignments);
     // Ends a preview and restores what the desktop showed before it.
     Q_INVOKABLE void revert();
+    // Moves generated or imported artwork to the trash; anything else is
+    // refused. Returns {ok, message}.
+    Q_INVOKABLE QVariantMap trash(const QString &image);
 
 signals:
     void busyChanged();
@@ -110,6 +113,7 @@ private:
     QString exportInto(const QString &theme, const QString &path, const QString &name, const Target &shape,
                        bool reuse, QString *error) const;
     QString backgroundLink() const;
+    bool reduceMotion() const;
     QString markerPath() const { return m_paths.data + "/preview.json"; }
     void restore(const QJsonObject &before, bool background);
     void endPreview(bool background);

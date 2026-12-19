@@ -69,9 +69,9 @@ The images are MIT licensed with their themes.
 1. Load a theme: its `colors.toml` and every background it has.
 2. Pick existing backgrounds as style references and describe a scene.
 3. Oma Easel builds the full prompt (references, theme palette, your screens' shape) and generates 1–6 candidates in parallel.
-4. Keep the ones you like. A kept candidate becomes a lossless master in `~/.local/share/oma-easel/<theme>/` with a JSON sidecar describing how it was made, and a WebP export (Lanczos-scaled, quality 85) in the theme's user backgrounds.
+4. Stage the ones you like on your displays, preview them on the desktop, and Apply or Save set. Artwork that isn't one of the theme's backgrounds yet becomes a lossless master in `~/.local/share/oma-easel/<theme>/` with a JSON sidecar describing how it was made, and an export (Lanczos-scaled, WebP quality 85 by default) in the theme's user backgrounds.
 
-Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
+Every candidate is kept for good in the artwork library, `~/.local/share/oma-easel/artwork/<theme>/<batch>/`, beside a `batch.json` that records the prompt, references, lineage and the theme's palette at the time. Batches from older versions are moved there from `~/.cache/oma-easel` on first launch. Generated and imported artwork can be moved to the trash from the window; theme originals can't.
 
 ## Backends
 
@@ -80,34 +80,15 @@ Candidates wait in `~/.cache/oma-easel/<theme>/<batch>/` until kept.
 - **Gemini API** (`gemini-3.1-flash-image-preview` by default) with your API key.
 - **Manual** (fallback): when no generator is available, easel prints the same prompt a backend would send, lists the reference images to attach, and gives short steps for any image platform you can use (ChatGPT, Gemini, Copilot…). Bring the result back with `oma-easel import`, then keep it like any other candidate.
 
-`oma-easel backends` shows what this machine has. In the window, **models & export** (`s`) switches between them, edits model ids, and saves API keys to the desktop keyring through `secret-tool` (an `OPENAI_API_KEY` or `GEMINI_API_KEY` environment variable wins). The same menu sets the export format (WebP, JPEG, PNG), quality, and an optional folder that gets a copy of every kept background for the theme, such as a theme repo's `backgrounds/`.
+`oma-easel backends` shows what this machine has. In the window, **Settings** (Ctrl+,) switches between them and saves API keys to the desktop keyring through `secret-tool` (an `OPENAI_API_KEY` or `GEMINI_API_KEY` environment variable wins). Settings also holds the export format (WebP, JPEG, PNG), quality, and an optional folder that gets a copy of every exported background, such as a theme repo's `backgrounds/`.
 
 ## Window
 
-`oma-easel` (or `oma-easel open [theme]`) opens on the current theme. Pick references, type a scene, and press Enter.
+`oma-easel` (or `oma-easel open [theme]`) opens the dashboard: your displays as they are arranged, a library of every theme background and every image Oma Easel made or imported, and a panel to Create, Remix or make a Companion for one display. The theme picker chooses the creative theme; it does not change the desktop until you Apply.
 
-| Key | Action |
-|---|---|
-| Space | Generate a batch (or make the prompt in manual mode) |
-| Enter | Keep the selected candidate |
-| D | Discard the selected candidate |
-| V | Vary: say what to change, or Esc for fresh takes in the same style |
-| O | Companion: the same scene composed again for your other screens |
-| M | Open the Backgrounds window to pair history images and apply a display set |
-| R | Use the selected candidate as a reference |
-| P | Preview on an empty workspace, with a prompt to keep it or go back |
-| H | Open the same Backgrounds history window |
-| ← → ↑ ↓ | Move between candidates |
-| / | Type a scene |
-| I | Import images (or drop them onto the window) |
-| C | Copy the prompt |
-| Esc | Close, cancel, or leave the scene field |
-| ? | Show the keys |
-| Q | Quit (asks first while images are generating) |
+Generate with Ctrl+Enter. Results appear as they finish, earlier batches keep running, and the queue (Ctrl+J) shows what's running for which theme. Pick a result, compare it with the previous selection (Alt+C), and stage it on a display (Alt+Enter, or drag it onto the display). **Preview** (Ctrl+P) shows the staged set on the real desktop with a Previewing bar until you Revert (Ctrl+R) or Apply; closing the window or a system theme change also ends it, and a preview cut short by a crash is undone at the next launch. **Apply** exports library artwork into the theme and switches to that theme if needed. **Save set** adds the set to the theme's backgrounds so its cycle shows it.
 
-Generation keeps running when you switch themes; the header shows what's running for which theme and for how long, and clicking it goes back to that batch. Candidates stay in history whether or not you keep them. The **Backgrounds** button opens a separate window, so browsing and pairing images does not cover the generation workspace.
-
-Backgrounds Oma Easel added are marked in the reference strip; hover one and click × to remove it from the theme. It and its master go to the trash, and if it's on the desktop, the desktop switches to another of the theme's backgrounds. Backgrounds Oma Easel didn't add can't be removed.
+Press F1 for every shortcut, or Ctrl+K for the command palette. With reduced motion turned on (GNOME's animations switch, or `OMA_EASEL_REDUCE_MOTION=1`), progress glyphs stand still.
 
 ## Commands
 
@@ -134,7 +115,7 @@ Every command takes `--json` and exits 0 on success or 1 with the reason on stde
 
 ```sh
 oma-easel generate kanagawa --prompt "a quiet mountain lake at dusk with a lone boat" --ref 1 -n 3
-oma-easel keep ~/.cache/oma-easel/kanagawa/<batch>/candidate-2.png
+oma-easel keep ~/.local/share/oma-easel/artwork/kanagawa/<batch>/candidate-2.png
 ```
 
 ## Screens

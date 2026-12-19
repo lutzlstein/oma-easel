@@ -7,9 +7,9 @@ INCLUDEPATH += ../src
 
 HEADERS += ../src/paths.h ../src/themelibrary.h ../src/screens.h ../src/promptbuilder.h \
            ../src/generator.h ../src/codexgenerator.h ../src/library.h ../src/backends.h ../src/settings.h ../src/keystore.h ../src/apigenerators.h \
-           ../src/portalfilepicker.h ../src/previewsession.h ../src/studio.h ../src/theme.h ../src/translator.h ../src/desktopbridge.h
+           ../src/portalfilepicker.h ../src/previewsession.h ../src/studio.h ../src/translator.h ../src/desktopbridge.h
 SOURCES += oma_easel_tests.cpp ../src/paths.cpp ../src/themelibrary.cpp ../src/screens.cpp \
            ../src/promptbuilder.cpp ../src/codexgenerator.cpp ../src/library.cpp ../src/backends.cpp ../src/settings.cpp ../src/keystore.cpp ../src/apigenerators.cpp \
-           ../src/portalfilepicker.cpp ../src/previewsession.cpp ../src/studio.cpp ../src/theme.cpp ../src/translator.cpp ../src/desktopbridge.cpp
+           ../src/portalfilepicker.cpp ../src/previewsession.cpp ../src/studio.cpp ../src/translator.cpp ../src/desktopbridge.cpp
 
 RESOURCES += ../src/resources.qrc

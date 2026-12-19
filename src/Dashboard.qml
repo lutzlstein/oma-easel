@@ -1,4 +1,6 @@
-// Throwaway review of one workspace in desktop, comparison and library layouts.
+// Oma Easel's window: the desktop, comparison and library around one
+// workspace. Inside the app `desktop` (DesktopBridge) and `studio` (Studio)
+// do the real work; bin/prototype runs this file alone with local samples.
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
@@ -7,14 +9,14 @@ import QtQuick.Dialogs as Files
 ApplicationWindow {
     id: win
     visible: true
-    title: live ? "Dashboard" : "Oma Easel · Dashboard prototype"
+    title: live ? "Oma Easel" : "Oma Easel · Dashboard prototype"
     width: 1360
     height: 880
     minimumWidth: 360
     minimumHeight: 480
     readonly property var dataSet: (/*LOCAL_DATA*/ {})
     readonly property var themes: Object.keys(dataSet.themes)
-    property int themeIndex: Math.max(0, themes.indexOf(dataSet.active || ""))
+    property int themeIndex: Math.max(0, themes.indexOf(dataSet.start || dataSet.active || ""))
     readonly property string themeName: themes[themeIndex]
     readonly property var colors: dataSet.themes[themeName]
     readonly property color bg: colors.background || "#101416"
@@ -46,13 +48,50 @@ ApplicationWindow {
     // Inside the app, `desktop` applies sets for real; bin/prototype runs
     // this file alone, where Apply stays in the window.
     readonly property bool live: typeof desktop !== "undefined"
+    readonly property bool making: live && typeof studio !== "undefined"
     property bool integration: live ? desktop.perScreen : true
+    readonly property bool previewing: live && desktop.previewing
+    readonly property bool still: !!dataSet.reduceMotion
     property var applying: null
-    // Images saved during this session, and the theme each belongs to.
+    // Images found or made during this session, the theme each belongs to
+    // and what it is ("theme", "generated" or "imported"). Indices into
+    // pics never change, so these only grow.
     property var added: []
     property var addedOrigins: []
+    property var addedKinds: []
+    property var trashed: []
     function origin(i) {
         return i < dataSet.origins.length ? dataSet.origins[i] : addedOrigins[added.indexOf(pics[i])];
+    }
+    function kind(i) {
+        if (i < dataSet.images.length)
+            return dataSet.kinds ? dataSet.kinds[i] : "theme";
+        const a = added.indexOf(pics[i]);
+        return a >= 0 ? addedKinds[a] : "imported";
+    }
+    function urlOf(path) {
+        return path.startsWith("file:") ? path : "file://" + encodeURI(path);
+    }
+    function localPath(url) {
+        return url.startsWith("file://") ? decodeURIComponent(url.slice(7)) : url;
+    }
+    // Adds library images to pics once; returns their indices.
+    function include(paths, theme, kinds) {
+        let fresh = [], freshOrigins = [], freshKinds = [];
+        paths.forEach((p, n) => {
+            const url = urlOf(p);
+            if (!pics.includes(url) && !fresh.includes(url)) {
+                fresh.push(url);
+                freshOrigins.push(theme);
+                freshKinds.push(kinds[n] || "generated");
+            }
+        });
+        if (fresh.length) {
+            addedOrigins = addedOrigins.concat(freshOrigins);
+            addedKinds = addedKinds.concat(freshKinds);
+            added = added.concat(fresh);
+        }
+        return paths.map(p => pics.indexOf(urlOf(p)));
     }
     function assignments(items) {
         return screens.map((m, i) => ({
@@ -73,8 +112,18 @@ ApplicationWindow {
     readonly property var pics: dataSet.images.concat(imports, added)
     Files.FileDialog {
         id: picker
-        nameFilters: ["Images (*.webp *.jpg *.jpeg *.png)"]
+        fileMode: making ? Files.FileDialog.OpenFiles : Files.FileDialog.OpenFile
+        nameFilters: ["Images (*.webp *.jpg *.jpeg *.png *.avif)"]
         onAccepted: {
+            // In the app, imports are copied into the library and show up
+            // as results.
+            if (making) {
+                studio.importUrls(selectedFiles);
+                view = 3;
+                expanded = false;
+                page = 0;
+                return;
+            }
             const path = selectedFile.toString();
             if (!pics.includes(path))
                 imports = imports.concat(path);
@@ -146,10 +195,18 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var library: pics.map((_, i) => i).filter(i => (filter === 0 || (filter === 4 && candidates.includes(i)) || (filter === 5 && imports.includes(pics[i])) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    property var library: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
     function label(i) {
-        return decodeURIComponent(pics[i].split("/").pop()).replace(/\.[^.]+$/, "").replace(/[-_]/g, " ");
+        if (i < 0 || i >= pics.length)
+            return "";
+        const parts = decodeURIComponent(pics[i]).split("/");
+        const name = parts.pop().replace(/\.[^.]+$/, "");
+        // Library candidates are named for their generation.
+        if (/^candidate-\d+$/.test(name))
+            return (scenes[pics[i]] || parts.pop()) + " · " + name.split("-")[1];
+        return name.replace(/[-_]/g, " ");
     }
+    property var scenes: dataSet.scenes || ({})
     function notify(s) {
         message = s;
         toast.restart();
@@ -185,9 +242,50 @@ ApplicationWindow {
     SpinnerClock {
         id: generationClock
         host: win
-        busy: jobs.length > 0
+        busy: queued > 0
+        still: win.still
     }
-    readonly property bool pendingGrid: view === 3 && jobs.length > 0
+    // Images still being made, in every batch.
+    readonly property int queued: making ? studio.activity.reduce((n, a) => n + a.pending, 0) : jobs.length
+    // The batch on screen, one cell per candidate: {art, state, error}.
+    // art is an index into pics, or -1 while it is being made.
+    property var cells: []
+    function refreshCells() {
+        if (!making)
+            return;
+        const list = studio.candidates;
+        const ready = list.filter(c => c.state === "ready" || c.state === "kept");
+        const indices = include(ready.map(c => c.path), studio.themeSlug, ready.map(c => historyKind(c.path)));
+        let n = 0;
+        cells = list.map(c => ({
+            art: c.state === "ready" || c.state === "kept" ? indices[n++] : -1,
+            state: c.state,
+            error: c.error || ""
+        }));
+        results = cells.filter(c => c.art >= 0).map(c => c.art);
+        candidates = [...new Set(candidates.concat(results))];
+    }
+    // Manual batches hold imports.
+    function historyKind(path) {
+        const batch = studio.history.find(b => b.candidates.some(c => c.path === path));
+        return batch && batch.backend === "manual" ? "imported" : "generated";
+    }
+    // Everything the studio has for the theme joins the library.
+    function refreshHistory() {
+        if (!making)
+            return;
+        let paths = [], kinds = [], named = Object.assign({}, scenes);
+        for (const batch of studio.history)
+            for (const c of batch.candidates) {
+                paths.push(c.path);
+                kinds.push(batch.backend === "manual" ? "imported" : "generated");
+                if (batch.scene)
+                    named[urlOf(c.path)] = batch.scene;
+            }
+        scenes = named;
+        include(paths, studio.themeSlug, kinds);
+    }
+    readonly property bool pendingGrid: making ? false : view === 3 && jobs.length > 0
     function cancelJob(row) {
         jobs = jobs.filter((_, i) => i !== row);
         if (!jobs.length && view === 3 && !results.length)
@@ -196,6 +294,30 @@ ApplicationWindow {
     function generate() {
         if (inspect)
             return;
+        if (making) {
+            const intent = mode === 1 ? "remix" : mode === 2 ? ["recompose", "extend", "view", "complement"][relationship] : "";
+            if (!scene.text.trim() && mode === 0) {
+                scene.forceActiveFocus();
+                notify("Describe a scene or try Surprise me");
+                return;
+            }
+            // The draft's references replace the studio's.
+            const wanted = refs.map(i => localPath(pics[i]));
+            studio.references.filter(r => !wanted.includes(r)).forEach(r => studio.toggleReference(r));
+            wanted.filter(r => !studio.references.includes(r)).forEach(r => studio.toggleReference(r));
+            studio.count = count;
+            studio.scene = scene.text;
+            studio.generateFor(screens[target].name, mode === 0 ? "" : localPath(pics[sourceArt]), intent);
+            if (studio.manual && mode === 0) {
+                advanced = true;
+                return;
+            }
+            drafts[mode] = "";
+            view = 3;
+            expanded = false;
+            page = 0;
+            return;
+        }
         if (!scene.text.trim() && mode === 0) {
             scene.forceActiveFocus();
             notify("Describe a scene or try Surprise me");
@@ -234,7 +356,7 @@ ApplicationWindow {
     }
     Timer {
         interval: 1500
-        running: jobs.length > 0
+        running: !making && jobs.length > 0
         repeat: true
         onTriggered: {
             results = jobs[0].batch;
@@ -247,6 +369,78 @@ ApplicationWindow {
             page = 0;
             if (!jobs.length) notify("Sample results · choose an image to stage");
         }
+    }
+    function previewStaged() {
+        if (live)
+            desktop.preview(assignments(staged));
+        else
+            preview.open();
+    }
+    function revertPreview() {
+        if (previewing)
+            desktop.revert();
+    }
+    function applyStaged() {
+        if (applying)
+            return;
+        if (live) {
+            applying = staged.slice();
+            desktop.apply(assignments(applying), themeName);
+            return;
+        }
+        if (!integration && screens.length > 1) {
+            settings.open();
+            return;
+        }
+        applied = staged.slice();
+        notify("Applied in preview only");
+    }
+    readonly property bool trashable: live && (kind(selected) === "generated" || kind(selected) === "imported")
+    function trashSelected() {
+        if (!trashable) {
+            notify("Theme originals stay put; only generated and imported artwork can be trashed");
+            return;
+        }
+        if (staged.includes(selected) || applied.includes(selected)) {
+            notify("Unstage it first; it is on the desktop");
+            return;
+        }
+        const result = desktop.trash(pics[selected]);
+        notify(result.message);
+        if (!result.ok)
+            return;
+        trashed = trashed.concat(selected);
+        refs = refs.filter(i => i !== selected);
+        favorites = favorites.filter(i => i !== selected);
+        results = results.filter(i => i !== selected);
+        cells = cells.filter(c => c.art !== selected);
+        browse(1);
+    }
+    // Every action, for the command palette: [name, keys, run].
+    readonly property var actions: [
+        ["Generate", "Ctrl+Enter", () => generate()],
+        ["Focus scene", "Ctrl+L", () => { page = 1; inspect = false; scene.forceActiveFocus(); }],
+        ["Create", "Ctrl+1", () => changeMode(0)],
+        ["Remix selected", "Ctrl+2", () => changeMode(1)],
+        ["Companion", "Ctrl+3", () => changeMode(2)],
+        ["Stage selection", "Alt+Enter", () => assign(selected, target)],
+        ["Next display", "Alt+D", () => nextDisplay()],
+        ["Toggle favorite", "Alt+F", () => favorites = toggle(favorites, selected)],
+        ["Toggle reference", "Alt+R", () => refs = toggle(refs, selected)],
+        ["Compare with previous", "Alt+C", () => view = 2],
+        ["Preview on the desktop", "Ctrl+P", () => previewStaged()],
+        ["Revert preview", "Ctrl+R", () => revertPreview()],
+        ["Apply", "Ctrl+Shift+Enter", () => applyStaged()],
+        ["Save set", "Ctrl+S", () => save.open()],
+        ["Import images", "Ctrl+O", () => picker.open()],
+        ["Move selected to trash", "Shift+Delete", () => trashSelected()],
+        ["Queue", "Ctrl+J", () => queue.open()],
+        ["Settings", "Ctrl+,", () => settings.open()],
+        ["Keyboard shortcuts", "F1", () => keys.open()]
+    ]
+    function nextDisplay() {
+        target = (target + 1) % screens.length;
+        notify("Target · " + screens[target].name);
     }
     Timer {
         id: toast
@@ -315,10 +509,47 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Alt+D"
-        onActivated: {
-            target = (target + 1) % screens.length;
-            notify("Target · " + screens[target].name);
-        }
+        onActivated: nextDisplay()
+    }
+    Shortcut {
+        sequence: "Alt+C"
+        onActivated: view = 2
+    }
+    Shortcut {
+        sequence: "Ctrl+P"
+        onActivated: previewStaged()
+    }
+    Shortcut {
+        sequence: "Ctrl+R"
+        onActivated: revertPreview()
+    }
+    Shortcut {
+        sequences: ["Ctrl+Shift+Return", "Ctrl+Shift+Enter"]
+        onActivated: applyStaged()
+    }
+    Shortcut {
+        sequence: "Ctrl+S"
+        onActivated: save.open()
+    }
+    Shortcut {
+        sequence: "Ctrl+O"
+        onActivated: picker.open()
+    }
+    Shortcut {
+        sequence: "Shift+Del"
+        onActivated: trashSelected()
+    }
+    Shortcut {
+        sequence: "Ctrl+J"
+        onActivated: queue.open()
+    }
+    Shortcut {
+        sequence: "Ctrl+,"
+        onActivated: settings.open()
+    }
+    Shortcut {
+        sequences: ["Ctrl+K", "Ctrl+Shift+P"]
+        onActivated: commandPalette.show()
     }
     Shortcut {
         sequence: "Alt+F"
@@ -339,7 +570,8 @@ ApplicationWindow {
         modal: true
         standardButtons: Dialog.Close
         Label {
-            text: "Ctrl 1 / 2 / 3   Create / Remix / Pair\nCtrl L           Focus prompt\nCtrl Enter       Generate samples\nAlt ← / →        Browse images\nAlt D            Next display\nAlt Enter        Stage selection\nAlt F            Toggle favorite\nAlt R            Toggle reference\nEsc              Return to canvas"
+            font.family: "monospace"
+            text: actions.map(a => (a[1] + "                  ").slice(0, 18) + a[0]).join("\n") + "\nAlt ← / →         Browse images\nCtrl K            Command palette\nEsc               Return to canvas"
         }
     }
     component Txt: Label {
@@ -495,6 +727,8 @@ ApplicationWindow {
                     onActivated: i => {
                         themeIndex = i;
                         filter = 1;
+                        if (making)
+                            studio.loadTheme(themes[i]);
                     }
                 }
                 Row {
@@ -515,7 +749,7 @@ ApplicationWindow {
                 Txt {
                     text: "Prototype"
                     color: subtle
-                    visible: win.width > 960
+                    visible: !live && win.width > 960
                 }
                 Btn {
                     visible: win.width > 860
@@ -523,7 +757,7 @@ ApplicationWindow {
                     onClicked: keys.open()
                 }
                 Btn {
-                    leftPadding: jobs.length ? 30 : 9
+                    leftPadding: queued ? 30 : 9
                     implicitWidth: contentItem.implicitWidth + leftPadding + 11
                     GenerationSpinner {
                         clock: generationClock
@@ -531,7 +765,7 @@ ApplicationWindow {
                         x: 5
                         anchors.verticalCenter: parent.verticalCenter
                     }
-                    text: (win.width < 480 ? "Q " : "Queue · ") + jobs.length
+                    text: (win.width < 480 ? "Q " : "Queue · ") + queued
                     onClicked: queue.open()
                 }
                 Btn {
@@ -569,7 +803,7 @@ ApplicationWindow {
                         Layout.margins: 10
                         spacing: 1
                         Repeater {
-                            model: results.length || jobs.length ? ["Desktop", "Image", "Compare", "Results"] : ["Desktop", "Image", "Compare"]
+                            model: results.length || jobs.length || cells.length ? ["Desktop", "Image", "Compare", "Results"] : ["Desktop", "Image", "Compare"]
                             Btn {
                                 text: modelData
                                 active: view === index
@@ -586,6 +820,34 @@ ApplicationWindow {
                             onClicked: {
                                 inspect = !inspect;
                                 page = 1;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        visible: previewing
+                        Layout.fillWidth: true
+                        implicitHeight: 40
+                        color: Qt.alpha(highlight, .14)
+                        border.color: highlight
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 6
+                            Txt {
+                                Layout.fillWidth: true
+                                text: "Previewing on the desktop · nothing is saved until Apply"
+                                color: highlight
+                                font.bold: true
+                            }
+                            Btn {
+                                text: "Revert  Ctrl R"
+                                onClicked: revertPreview()
+                            }
+                            Btn {
+                                text: "Apply"
+                                primary: true
+                                enabled: !applying
+                                onClicked: applyStaged()
                             }
                         }
                     }
@@ -694,7 +956,7 @@ ApplicationWindow {
                             visible: view === 3 || (view === 2 && !wipe)
                             anchors.fill: parent
                             anchors.margins: 12
-                            columns: view === 3 && (pendingGrid ? jobs[0].batch.length : results.length) === 1 ? 1 : 2
+                            columns: view === 3 && (making ? cells.length : pendingGrid ? jobs[0].batch.length : results.length) === 1 ? 1 : 2
                             Repeater {
                                 model: pendingGrid ? jobs[0].batch.length : 0
                                 Rectangle {
@@ -724,7 +986,50 @@ ApplicationWindow {
                                 }
                             }
                             Repeater {
-                                model: view === 2 ? [previous, selected] : view === 3 && !pendingGrid ? results : []
+                                model: view === 3 && making ? cells : []
+                                Rectangle {
+                                    Layout.fillHeight: true
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    Layout.preferredHeight: 1
+                                    color: modelData.art < 0 ? bg : "transparent"
+                                    border.color: modelData.art >= 0 && selected === modelData.art ? highlight : modelData.art < 0 ? line : "transparent"
+                                    clip: true
+                                    GenerationSkeleton {
+                                        visible: modelData.state === "pending"
+                                        anchors.margins: 2
+                                        clock: generationClock
+                                        ink: highlight
+                                        labelWidth: pendingCaption.visible ? pendingCaption.width + 32 : 0
+                                        labelHeight: pendingCaption.height + 20
+                                    }
+                                    Txt {
+                                        id: pendingCaption
+                                        visible: modelData.art < 0 && parent.height > 56
+                                        anchors.centerIn: parent
+                                        width: Math.min(implicitWidth, parent.width - 32)
+                                        wrapMode: Text.Wrap
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: modelData.state === "pending" ? "Generating · " + (index + 1) : "Failed · " + modelData.error
+                                        color: modelData.state === "pending" ? ink : subtle
+                                    }
+                                    Art {
+                                        visible: modelData.art >= 0
+                                        anchors.fill: parent
+                                        anchors.margins: 5
+                                        art: Math.max(0, modelData.art)
+                                        fillMode: Image.PreserveAspectFit
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        enabled: modelData.art >= 0
+                                        onClicked: choose(modelData.art)
+                                        onDoubleClicked: view = 1
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: view === 2 ? [previous, selected] : view === 3 && !pendingGrid && !making ? results : []
                                 Rectangle {
                                     Layout.fillHeight: true
                                     Layout.fillWidth: true
@@ -787,7 +1092,7 @@ ApplicationWindow {
                         Btn {
                             visible: view === 0
                             text: work.width < 440 ? "View" : "Preview"
-                            onClicked: preview.open()
+                            onClicked: previewStaged()
                         }
                         Btn {
                             text: work.width < 500 ? "Save" : "Save set"
@@ -801,19 +1106,7 @@ ApplicationWindow {
                             visible: view === 0
                             enabled: !applying
                             primary: true
-                            onClicked: {
-                                if (live) {
-                                    applying = staged.slice();
-                                    desktop.apply(assignments(applying), themeName);
-                                    return;
-                                }
-                                if (!integration && screens.length > 1) {
-                                    settings.open();
-                                    return;
-                                }
-                                applied = staged.slice();
-                                notify("Applied in preview only");
-                            }
+                            onClicked: applyStaged()
                         }
                     }
                     Rule {}
@@ -1007,7 +1300,7 @@ ApplicationWindow {
                             }
                             Txt {
                                 visible: inspect
-                                text: origin(selected) || "Imported"
+                                text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
                                 color: subtle
                             }
                             Pick {
@@ -1035,6 +1328,7 @@ ApplicationWindow {
                             }
                             TextArea {
                                 id: scene
+                                objectName: "sceneField"
                                 visible: !inspect
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Math.min(240, Math.max(122, win.height - 810))
@@ -1179,10 +1473,33 @@ ApplicationWindow {
                                 model: ["High quality", "Medium quality", "Draft"]
                             }
                             Txt {
-                                visible: advanced && !inspect
+                                visible: advanced && !inspect && !(making && studio.manualPrompt)
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
-                                text: "Sample only · " + themeName + " · " + scene.text
+                                text: making ? themeName + " · " + studio.backendLabel + " · " + screens[target].name : "Sample only · " + themeName + " · " + scene.text
+                            }
+                            TextArea {
+                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                Layout.fillWidth: true
+                                readOnly: true
+                                wrapMode: TextEdit.Wrap
+                                color: ink
+                                text: making ? studio.manualPrompt : ""
+                                background: Rectangle {
+                                    color: panel
+                                    border.color: line
+                                }
+                            }
+                            RowLayout {
+                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                Btn {
+                                    text: "Copy prompt"
+                                    onClicked: studio.copyPrompt()
+                                }
+                                Btn {
+                                    text: "Import result"
+                                    onClicked: picker.open()
+                                }
                             }
                             Btn {
                                 visible: inspect
@@ -1205,6 +1522,11 @@ ApplicationWindow {
                             color: subtle
                         }
                         Btn {
+                            visible: trashable
+                            text: "Trash"
+                            onClicked: trashSelected()
+                        }
+                        Btn {
                             text: inspect ? "Back" : "Info"
                             onClicked: inspect = !inspect
                         }
@@ -1223,7 +1545,8 @@ ApplicationWindow {
                     }
                     Txt {
                         Layout.alignment: Qt.AlignHCenter
-                        text: "Local samples · no API calls"
+                        Layout.maximumWidth: parent.width
+                        text: !making ? "Local samples · no API calls" : studio.manual ? "Manual · paste the prompt into any image platform" : "Making images with " + studio.backendLabel
                         font.pixelSize: 11
                         color: subtle
                     }
@@ -1234,17 +1557,127 @@ ApplicationWindow {
     Dialog {
         id: settings
         anchors.centerIn: parent
-        title: "Prototype settings"
+        title: making ? "Settings" : "Prototype settings"
         modal: true
+        background: Rectangle {
+            color: bg
+            border.color: ink
+        }
         standardButtons: Dialog.Close
-        Column {
+        width: Math.min(win.width - 40, 460)
+        // Global defaults; the right panel keeps only per-generation choices.
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
             CheckBox {
+                visible: !making
                 text: "Simulate active Omarchy plugin"
                 checked: integration
                 onToggled: integration = checked
             }
             Label {
+                visible: !making
                 text: "No changes to the system."
+            }
+            Section {
+                visible: making
+                text: "Image maker"
+            }
+            Pick {
+                visible: making
+                Layout.fillWidth: true
+                model: making ? studio.backends.map(b => b.label + (b.available ? "" : " · not ready")) : []
+                currentIndex: making ? studio.backends.findIndex(b => b.active) : -1
+                onActivated: i => studio.chooseBackend(studio.backends[i].name)
+            }
+            Txt {
+                visible: making
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: making ? studio.backendDetail : ""
+                color: subtle
+            }
+            Repeater {
+                model: making ? studio.backends.filter(b => b.keyed && !b.keyFromEnvironment) : []
+                RowLayout {
+                    Layout.fillWidth: true
+                    TextField {
+                        id: key
+                        Layout.fillWidth: true
+                        echoMode: TextInput.Password
+                        placeholderText: "Key for " + modelData.label
+                        color: ink
+                        placeholderTextColor: subtle
+                        background: Rectangle {
+                            color: panel
+                            border.color: key.activeFocus ? highlight : line
+                        }
+                    }
+                    Btn {
+                        text: "Save key"
+                        enabled: key.text.length > 0
+                        onClicked: {
+                            studio.saveKey(modelData.name, key.text);
+                            key.clear();
+                        }
+                    }
+                }
+            }
+            Rule {
+                visible: making
+            }
+            Section {
+                visible: making
+                text: "Export into themes"
+            }
+            Txt {
+                visible: making
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "Used when Apply or Save set adds artwork to a theme's backgrounds."
+                color: subtle
+            }
+            RowLayout {
+                visible: making
+                Layout.fillWidth: true
+                Repeater {
+                    model: [["WebP", "webp"], ["JPEG", "jpeg"], ["PNG", "png"]]
+                    Btn {
+                        text: modelData[0]
+                        active: making && studio.settings.exportFormat === modelData[1]
+                        onClicked: studio.settings.exportFormat = modelData[1]
+                    }
+                }
+                Item {
+                    Layout.fillWidth: true
+                }
+                Txt {
+                    text: "Quality"
+                    color: subtle
+                    visible: making && studio.settings.exportFormat !== "png"
+                }
+                SpinBox {
+                    visible: making && studio.settings.exportFormat !== "png"
+                    from: 40
+                    to: 100
+                    editable: true
+                    value: making ? studio.settings.exportQuality : 85
+                    onValueModified: studio.settings.exportQuality = value
+                }
+            }
+            TextField {
+                id: extraFolder
+                visible: making
+                Layout.fillWidth: true
+                placeholderText: "Also copy exports to… (optional folder)"
+                text: making ? studio.settings.exportFolder : ""
+                color: ink
+                placeholderTextColor: subtle
+                onEditingFinished: studio.settings.exportFolder = text
+                background: Rectangle {
+                    color: panel
+                    border.color: extraFolder.activeFocus ? highlight : line
+                }
             }
         }
     }
@@ -1328,20 +1761,122 @@ ApplicationWindow {
     Dialog {
         id: queue
         anchors.centerIn: parent
-        title: "Sample queue"
+        title: making ? "Queue" : "Sample queue"
         modal: true
         standardButtons: Dialog.Close
         Column {
+            spacing: 6
             Txt {
-                visible: !jobs.length
-                text: "No queued samples"
+                visible: making ? !studio.activity.length : !jobs.length
+                text: making ? "Nothing is generating" : "No queued samples"
                 color: ink
             }
             Repeater {
-                model: jobs
+                model: making ? studio.activity : []
+                RowLayout {
+                    Txt {
+                        Layout.preferredWidth: 300
+                        text: modelData.themeName + " · " + (modelData.scene || "untitled").slice(0, 28) + " · " + (modelData.total - modelData.pending) + "/" + modelData.total + " · " + modelData.seconds + "s"
+                    }
+                    Btn {
+                        text: modelData.current ? "Cancel" : "Show"
+                        onClicked: {
+                            if (modelData.current) {
+                                studio.cancel();
+                                return;
+                            }
+                            const at = themes.indexOf(modelData.theme);
+                            if (at >= 0)
+                                themeIndex = at;
+                            studio.loadTheme(modelData.theme);
+                            studio.openBatch(modelData.batch);
+                            view = 3;
+                            queue.close();
+                        }
+                    }
+                }
+            }
+            Repeater {
+                model: making ? [] : jobs
                 Button {
                     text: "Cancel · " + modelData.name.slice(0, 30)
                     onClicked: cancelJob(index)
+                }
+            }
+        }
+    }
+    Popup {
+        id: commandPalette
+        anchors.centerIn: parent
+        width: Math.min(win.width - 40, 480)
+        height: Math.min(win.height - 80, 420)
+        modal: true
+        focus: true
+        padding: 8
+        property var matches: actions.filter(a => a[0].toLowerCase().includes(query.text.toLowerCase()))
+        function show() {
+            query.clear();
+            open();
+            query.forceActiveFocus();
+            list.currentIndex = 0;
+        }
+        function run(i) {
+            const action = matches[i];
+            close();
+            if (action)
+                action[2]();
+        }
+        background: Rectangle {
+            color: bg
+            border.color: ink
+        }
+        contentItem: ColumnLayout {
+            spacing: 6
+            TextField {
+                id: query
+                Layout.fillWidth: true
+                placeholderText: "Type a command"
+                color: ink
+                placeholderTextColor: subtle
+                background: Rectangle {
+                    color: panel
+                    border.color: query.activeFocus ? highlight : line
+                }
+                Keys.onDownPressed: list.incrementCurrentIndex()
+                Keys.onUpPressed: list.decrementCurrentIndex()
+                Keys.onReturnPressed: commandPalette.run(list.currentIndex)
+                Keys.onEnterPressed: commandPalette.run(list.currentIndex)
+                onTextChanged: list.currentIndex = 0
+            }
+            ListView {
+                id: list
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: commandPalette.matches
+                highlightMoveDuration: still ? 0 : 100
+                delegate: Rectangle {
+                    width: list.width
+                    height: 30
+                    color: ListView.isCurrentItem ? Qt.alpha(highlight, .16) : "transparent"
+                    border.color: ListView.isCurrentItem ? highlight : "transparent"
+                    Txt {
+                        anchors.left: parent.left
+                        anchors.leftMargin: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData[0]
+                    }
+                    Txt {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: modelData[1]
+                        color: subtle
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: commandPalette.run(index)
+                    }
                 }
             }
         }
@@ -1369,6 +1904,44 @@ ApplicationWindow {
             applying = null;
             notify(text);
         }
+        function onPreviewFinished(ok, text) {
+            notify(text);
+        }
+    }
+    Connections {
+        target: making ? studio : null
+        function onCandidatesChanged() {
+            refreshCells();
+        }
+        function onHistoryChanged() {
+            refreshHistory();
+        }
+        function onMessageChanged() {
+            if (studio.message)
+                notify(studio.message);
+        }
+        function onSelectCandidate(i) {
+            const cell = cells[i];
+            if (cell && cell.art >= 0)
+                choose(cell.art);
+        }
+    }
+    // Closing the window ends a preview the way Revert does.
+    onClosing: revertPreview()
+    Component.onCompleted: {
+        // --open=settings (or queue, palette, keys) opens it, for screenshots.
+        const opening = (Qt.application.arguments.find(a => a.startsWith("--open=")) || "").slice(7);
+        const surfaces = {settings: settings, queue: queue, keys: keys};
+        if (opening === "palette")
+            commandPalette.show();
+        else if (surfaces[opening])
+            surfaces[opening].open();
+        if (!making)
+            return;
+        if (studio.themeSlug !== themeName && studio.themes.some(t => t.slug === themeName))
+            studio.loadTheme(themeName);
+        refreshHistory();
+        refreshCells();
     }
     // Local review snapshots, only when explicitly requested.
     Timer {

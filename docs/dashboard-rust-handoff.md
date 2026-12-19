@@ -4,7 +4,7 @@
 
 ## Where to resume
 
-The working tree contains an in-progress [QML prototype](../src/DashboardPrototype.qml), its [launcher](../bin/prototype), and the [Omarchy plugin](../plugin/README.md). Preserve ongoing work. Run `bin/prototype` from the repository root. The launcher supplies local data to the QML. Review what's implemented before filling gaps. This handoff makes no claim that the prototype has passed review or testing.
+The working tree contains an in-progress [dashboard QML](../src/Dashboard.qml), its [launcher](../bin/prototype), and the [Omarchy plugin](../plugin/README.md). Preserve ongoing work. Run `bin/prototype` from the repository root. The launcher supplies local data to the QML. Review what's implemented before filling gaps. This handoff makes no claim that the prototype has passed review or testing.
 
 Keep the prototype isolated from the shipping app. Use installed themes, artwork and monitor geometry where available, with sample data for missing states. Simulate generation, saving, applying and plugin setup in memory. No paid requests or desktop changes during review.
 

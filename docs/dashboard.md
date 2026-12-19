@@ -1,6 +1,6 @@
 # Oma Easel dashboard
 
-**Phase 01 · layout and full-color logo approved.** Run `bin/prototype` from the checkout with Python 3.11+, Qt 6 Quick Controls and the Qt QML runtime (`qml6` on Omarchy). The production app and plugin are unchanged by this entry point.
+**Workspace stage in progress.** The dashboard (`src/Dashboard.qml`) is Oma Easel's window: `oma-easel` opens it with real generation, the artwork library, preview and Apply. `bin/prototype` still runs the same file alone with Python 3.11+, Qt 6 Quick Controls and the Qt QML runtime (`qml6` on Omarchy); there it uses local samples and changes nothing.
 
 ## Review the layout
 
@@ -10,7 +10,7 @@
 4. Save a set. Apply it, change one image and reset. Reopen the set from Sets. Expand the library and try the same task with a narrow window.
 5. Change creative themes without changing the desktop. Decide whether the palette, references and generation action have enough visual prominence.
 
-Generation rotates through existing files and prefers a matching shape file for recomposition. Import reads an image in place. Settings simulates plugin availability. The scene, references and quality controls illustrate intent only. Apply, queue, favorites and sets are session-local. Closing the window discards all edits. The demo never invokes a provider, installs a plugin or changes wallpaper.
+In `bin/prototype`, generation rotates through existing files and prefers a matching shape file for recomposition. Import reads an image in place. Settings simulates plugin availability. Apply, queue, favorites and sets are session-local. The prototype never invokes a provider, installs a plugin or changes wallpaper. In the app, theme influence and quality still illustrate intent only, and favorites are session-local until the library moves to SQLite.
 
 ## Product decisions
 
