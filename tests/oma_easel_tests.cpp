@@ -1358,9 +1358,11 @@ private slots:
         write(paths.stockThemes + "/jade-horse/colors.toml", "accent = \"#55aa77\"\n");
         const QVariantMap saved = desktop.saveSet("jade-horse", "Mystic Japan", assignments(wide, tall));
         QVERIFY2(saved.value("ok").toBool(), qPrintable(saved.value("message").toString()));
-        const QString jadeMain = paths.userBackgrounds + "/jade-horse/1-mystic-japan.png";
+        // The main image is exported in the Settings format at the main
+        // display's size; versions are copied as they are.
+        const QString jadeMain = paths.userBackgrounds + "/jade-horse/1-mystic-japan.webp";
         const QString jadeVersion = paths.userBackgrounds + "/jade-horse/9x16/1-mystic-japan.png";
-        QCOMPARE(QImage(jadeMain).size(), QSize(120, 50));
+        QCOMPARE(QImage(jadeMain).size(), QSize(3440, 1440));
         QCOMPARE(QImage(jadeVersion).size(), QSize(50, 90));
         const QVariantMap set = saved.value("set").toMap();
         QCOMPARE(set.value("theme").toString(), QString("jade-horse"));
@@ -1391,6 +1393,73 @@ private slots:
 
         // Themes that are not installed are refused.
         QVERIFY(!desktop.saveSet("missing", "x", assignments(wide, tall)).value("ok").toBool());
+
+        // Library artwork is exported into the theme on Apply, once.
+        QString error;
+        const QString batch = Library(paths).createBatch("jade-horse", {{"scene", "Misty harbor"}}, &error);
+        const QString art = Library::candidatePath(batch, 0);
+        QVERIFY(landscape.save(art));
+        const QString jadeVersionUrl = QUrl::fromLocalFile(jadeVersion).toString();
+        auto library = QVariantList{QVariantMap{{"name", "DP-3"}, {"path", QUrl::fromLocalFile(art).toString()}},
+                                    QVariantMap{{"name", "DP-2"}, {"path", jadeVersionUrl}}};
+        Settings settings(paths.settings);
+        settings.setExportFormat("jpeg");
+        desktop.setSettings(&settings);
+        desktop.apply(library, "jade-horse");
+        QTRY_COMPARE(done.size(), 5);
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        const QString harbor = paths.userBackgrounds + "/jade-horse/2-misty-harbor.jpg";
+        QCOMPARE(QFileInfo(link).symLinkTarget(), harbor);
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/jade-horse/9x16/2-misty-harbor.png"));
+        desktop.apply(library, "jade-horse");
+        QTRY_COMPARE(done.size(), 6);
+        QVERIFY(done.last().at(0).toBool());
+        QCOMPARE(QDir(paths.userBackgrounds + "/jade-horse").entryList(QDir::Files).size(), 2);
+
+        // A preview copies nothing and Revert puts the desktop back.
+        QSignalSpy previewed(&desktop, &DesktopBridge::previewFinished);
+        QVERIFY(QFile::remove(log));
+        desktop.preview(assignments(wide, tall));
+        QCOMPARE(previewed.size(), 1);
+        QVERIFY2(previewed.last().at(0).toBool(), qPrintable(previewed.last().at(1).toString()));
+        QVERIFY(desktop.previewing());
+        QVERIFY(QFileInfo::exists(paths.data + "/preview.json"));
+        QCOMPARE(QFileInfo(link).symLinkTarget(), harbor);
+        desktop.revert();
+        QVERIFY(!desktop.previewing());
+        QVERIFY(!QFileInfo::exists(paths.data + "/preview.json"));
+        QFile previewLog(log);
+        QVERIFY(previewLog.open(QIODevice::ReadOnly));
+        const QByteArray previewOrder = previewLog.readAll();
+        QVERIFY(previewOrder.contains("setScreen DP-3 " + wide.toUtf8()));
+        QVERIFY(previewOrder.indexOf("clearScreens") > previewOrder.indexOf("setScreen DP-2"));
+        QVERIFY(!previewOrder.contains("set\n"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/jade-horse/9x16/2-forest.png"));
+
+        // Without a renderer a preview changes the background, and a launch
+        // after a crash mid-preview puts it back.
+        options.commands.shell = dir.filePath("no-renderer");
+        {
+            DesktopBridge crashed(paths, options);
+            QSignalSpy plainPreview(&crashed, &DesktopBridge::previewFinished);
+            crashed.preview(QVariantList{QVariantMap{{"name", "DP-3"}, {"path", wide}}, QVariantMap{{"name", "DP-2"}, {"path", wide}}});
+            QVERIFY2(plainPreview.last().at(0).toBool(), qPrintable(plainPreview.last().at(1).toString()));
+            QCOMPARE(QFileInfo(link).symLinkTarget(), wide);
+            QFile marker(paths.data + "/preview.json");
+            QVERIFY(marker.open(QIODevice::ReadOnly));
+            const QByteArray saved = marker.readAll();
+            marker.close();
+            crashed.revert();
+            QCOMPARE(QFileInfo(link).symLinkTarget(), harbor);
+            // As if the process had died: the marker stays behind.
+            write(paths.data + "/preview.json", saved);
+            QVERIFY(QFile::remove(link));
+            QVERIFY(QFile::link(wide, link));
+        }
+        DesktopBridge relaunched(paths, options);
+        QVERIFY(relaunched.recover());
+        QCOMPARE(QFileInfo(link).symLinkTarget(), harbor);
+        QVERIFY(!relaunched.recover());
     }
 
 private:

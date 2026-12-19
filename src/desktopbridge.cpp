@@ -8,11 +8,14 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QUrl>
 #include <algorithm>
 
 #include "library.h"
+#include "settings.h"
 #include "themelibrary.h"
 
 namespace {
@@ -56,6 +59,17 @@ DesktopBridge::DesktopBridge(const Paths &paths, const Options &options, QObject
     : QObject(parent), m_paths(paths), m_options(options) {
     m_verify.setInterval(m_options.verifyInterval);
     connect(&m_verify, &QTimer::timeout, this, &DesktopBridge::verify);
+    // omarchy-theme-set rewrites theme.name; watching its folder survives
+    // the file being replaced.
+    const QString state = stateFolder(m_paths);
+    if (QFileInfo(state).isDir())
+        m_themeWatcher.addPath(state);
+    connect(&m_themeWatcher, &QFileSystemWatcher::directoryChanged, this, &DesktopBridge::themeMaybeChanged);
+}
+
+DesktopBridge::~DesktopBridge() {
+    if (m_previewing)
+        endPreview(true);
 }
 
 QList<Monitor> DesktopBridge::monitors() const {
@@ -294,26 +308,21 @@ QVariantMap DesktopBridge::saveSet(const QString &theme, const QString &name, co
 
     // The background joins the theme's cycle: kept as it is when it already
     // belongs to the theme, otherwise copied in under the set's name.
-    const QString userFolder = m_paths.userBackgrounds + "/" + theme;
-    const QString ownFolder = themeFolder(theme) + "/backgrounds";
-    const QString parent = QFileInfo(plan.main).absolutePath();
     QList<Copy> copies;
     QHash<QString, QString> shows;
     QString background;
-    if (parent == canonical(userFolder) || parent == canonical(ownFolder)) {
+    if (belongsTo(plan.main, theme)) {
         if (planVersions(plan, theme, plan.main, &copies, &shows, &error))
             background = plan.main;
         copies.clear();
         shows.clear();
     }
     if (background.isEmpty()) {
-        QStringList existing;
-        for (const QString &folder : {userFolder, ownFolder})
-            for (const QString &file : QDir(folder).entryList(QDir::Files))
-                existing << file;
-        background = userFolder + "/" + QString::number(Library::nextNumber(existing)) + "-"
-                     + Library::slugify(name) + "." + QFileInfo(plan.main).suffix();
-        copies.append({plan.main, background});
+        // A new background under the set's name, so its versions can't
+        // clash with an earlier one's.
+        background = exportInto(theme, plan.main, name, Screens::shapes(plan.displays).value(0), false, &error);
+        if (background.isEmpty())
+            return failed(error);
     }
     if (!planVersions(plan, theme, background, &copies, &shows, &error))
         return failed(error.replace("Nothing was changed.", "Nothing was saved."));
@@ -375,7 +384,26 @@ void DesktopBridge::apply(const QVariantList &assignments, const QString &reques
         return fail(tr("Showing a different image on each display needs the Oma Easel background renderer, "
                        "which is not running. Nothing was changed."));
 
-    // Plan every copy before changing anything.
+    // A preview gives way to the real thing.
+    if (m_previewing)
+        endPreview(true);
+
+    // Artwork that isn't one of the theme's backgrounds is exported into it
+    // first; applying it again reuses that export. A new export has a new
+    // name, so its versions can't clash below.
+    if (!belongsTo(plan.main, theme)) {
+        const QString original = plan.main;
+        const QString exported =
+            exportInto(theme, original, QString(), Screens::shapes(plan.displays).value(0), true, &error);
+        if (exported.isEmpty())
+            return fail(error + " " + tr("Nothing was changed."));
+        plan.main = canonical(exported);
+        for (auto it = plan.byShape.begin(); it != plan.byShape.end(); ++it)
+            if (it.value() == original)
+                it.value() = plan.main;
+    }
+
+    // Plan every copy before changing anything else.
     QList<Copy> copies;
     QHash<QString, QString> shows;
     if (!planVersions(plan, theme, plan.main, &copies, &shows, &error))
@@ -413,6 +441,190 @@ void DesktopBridge::apply(const QVariantList &assignments, const QString &reques
         m_expected.insert(monitor.name, shows.value(plan.shapeOf.value(monitor.name), plan.main));
     m_attempts = 0;
     m_verify.start();
+}
+
+// Whether `path` is already one of `theme`'s backgrounds or their versions.
+bool DesktopBridge::belongsTo(const QString &path, const QString &theme) const {
+    const QString parent = QFileInfo(canonical(path)).absolutePath();
+    for (const QString &folder : {m_paths.userBackgrounds + "/" + theme, themeFolder(theme) + "/backgrounds"}) {
+        const QString root = canonical(folder);
+        if (!QFileInfo(root).isDir())
+            continue;
+        if (parent == root || QFileInfo(parent).absolutePath() == root)
+            return true;
+    }
+    return false;
+}
+
+QString DesktopBridge::exportInto(const QString &theme, const QString &path, const QString &name, const Target &shape,
+                                  bool reuse, QString *error) const {
+    const QString source = canonical(path);
+    const auto info = ThemeLibrary(m_paths).load(theme);
+    if (!info) {
+        *error = tr("%1 is not an installed Omarchy theme.").arg(theme);
+        return {};
+    }
+    const Library library(m_paths);
+    if (reuse) {
+        // Exports record the image they came from.
+        const QDir masters(m_paths.data + "/" + info->slug);
+        for (const QString &file : masters.entryList({"*.json"}, QDir::Files)) {
+            QFile sidecar(masters.filePath(file));
+            if (!sidecar.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject record = QJsonDocument::fromJson(sidecar.readAll()).object();
+            const QString exported = record.value("exported").toString();
+            if (!record.contains("variantOf") && canonical(record.value("candidate").toString()) == source
+                && QFileInfo(exported).isFile())
+                return exported;
+        }
+    }
+    // Library artwork is named from its scene; anything else keeps its
+    // own name, less a number another theme gave it.
+    QString title = name;
+    if (title.isEmpty() && !QFileInfo(QFileInfo(source).absolutePath() + "/batch.json").isFile())
+        title = QFileInfo(source).completeBaseName().remove(QRegularExpression("^\\d+-"));
+    ExportOptions options;
+    if (m_settings) {
+        options.format = m_settings->exportFormat();
+        options.quality = m_settings->exportQuality();
+        options.extraFolder = m_settings->extraExportFolder(info->slug);
+    }
+    QString problem;
+    const auto kept = library.keep(source, *info, shape, title, &problem, options);
+    if (!kept) {
+        *error = tr("Could not export %1 into %2: %3").arg(shortName(source), theme, problem);
+        return {};
+    }
+    return kept->exported;
+}
+
+QString DesktopBridge::backgroundLink() const {
+    return stateFolder(m_paths) + "/background";
+}
+
+void DesktopBridge::preview(const QVariantList &assignments) {
+    if (m_busy)
+        return;
+    Plan plan;
+    QString error;
+    if (!resolve(assignments, &plan, &error)) {
+        emit previewFinished(false, error);
+        return;
+    }
+    QSet<QString> distinct;
+    for (const Monitor &monitor : plan.displays)
+        distinct.insert(plan.wanted.value(monitor.name));
+    const bool renderer = perScreen();
+    if (distinct.size() > 1 && !renderer) {
+        emit previewFinished(false, tr("Previewing a different image on each display needs the Oma Easel background "
+                                       "renderer, which is not running."));
+        return;
+    }
+    // The first preview records what to go back to; later ones replace
+    // only what is shown.
+    if (!m_previewing) {
+        QJsonObject shownBefore;
+        const auto screens = shown();
+        for (auto it = screens.begin(); it != screens.end(); ++it)
+            shownBefore.insert(it.key(), it.value());
+        const QJsonObject before{{"theme", ThemeLibrary(m_paths).currentSlug()},
+                                 {"background", QFileInfo(backgroundLink()).symLinkTarget()},
+                                 {"shown", shownBefore}};
+        QDir().mkpath(m_paths.data);
+        QSaveFile marker(markerPath());
+        if (!marker.open(QIODevice::WriteOnly) || marker.write(QJsonDocument(before).toJson()) < 0 || !marker.commit()) {
+            emit previewFinished(false, tr("Could not record the current desktop in %1, so nothing was previewed.")
+                                            .arg(markerPath()));
+            return;
+        }
+        m_previewTheme = before.value("theme").toString();
+    }
+    const auto &commands = m_options.commands;
+    bool ok = true;
+    if (renderer) {
+        for (const Monitor &monitor : plan.displays)
+            ok = ok && run(commands.shell, {"-q", "background", "setScreen", monitor.name, plan.wanted.value(monitor.name)}, &error);
+    } else {
+        ok = run(commands.setBackground, {plan.main}, &error);
+    }
+    if (!m_previewing) {
+        m_previewing = true;
+        emit previewingChanged();
+    }
+    if (!ok) {
+        endPreview(true);
+        emit previewFinished(false, error);
+        return;
+    }
+    emit previewFinished(true, tr("Previewing. Apply keeps it; Revert puts the desktop back."));
+}
+
+// Back to `before`: per-screen images drop, and the background returns
+// when `background` is set and it changed.
+void DesktopBridge::restore(const QJsonObject &before, bool background) {
+    const auto &commands = m_options.commands;
+    QString ignored;
+    const QString was = before.value("background").toString();
+    if (background && !was.isEmpty() && QFileInfo(was).isFile() && QFileInfo(backgroundLink()).symLinkTarget() != was)
+        run(commands.setBackground, {was}, &ignored);
+    if (!perScreen())
+        return;
+    run(commands.shell, {"-q", "background", "clearScreens"}, &ignored);
+    if (!background)
+        return;
+    // A display that showed an image for this session only gets it back.
+    const auto now = shown();
+    const QJsonObject screens = before.value("shown").toObject();
+    for (auto it = screens.begin(); it != screens.end(); ++it)
+        if (canonical(now.value(it.key())) != canonical(it.value().toString()) && QFileInfo(it.value().toString()).isFile())
+            run(commands.shell, {"-q", "background", "setScreen", it.key(), it.value().toString()}, &ignored);
+}
+
+void DesktopBridge::endPreview(bool background) {
+    QFile marker(markerPath());
+    QJsonObject before;
+    if (marker.open(QIODevice::ReadOnly))
+        before = QJsonDocument::fromJson(marker.readAll()).object();
+    marker.close();
+    restore(before, background);
+    QFile::remove(markerPath());
+    if (m_previewing) {
+        m_previewing = false;
+        emit previewingChanged();
+    }
+}
+
+void DesktopBridge::revert() {
+    if (!m_previewing)
+        return;
+    endPreview(true);
+    emit previewFinished(true, tr("Reverted to the applied set."));
+}
+
+// A new system theme brings its own background, so a preview only drops
+// its per-screen images and leaves the new theme's background alone.
+void DesktopBridge::themeMaybeChanged() {
+    const QString state = stateFolder(m_paths);
+    if (!m_themeWatcher.directories().contains(state) && QFileInfo(state).isDir())
+        m_themeWatcher.addPath(state);
+    if (!m_previewing || m_busy || ThemeLibrary(m_paths).currentSlug() == m_previewTheme)
+        return;
+    endPreview(false);
+    emit previewFinished(true, tr("The system theme changed, so the preview ended."));
+}
+
+bool DesktopBridge::recover() {
+    QFile marker(markerPath());
+    if (!marker.open(QIODevice::ReadOnly))
+        return false;
+    const QJsonObject before = QJsonDocument::fromJson(marker.readAll()).object();
+    marker.close();
+    // The background goes back only if the theme is still the one it
+    // belonged to.
+    restore(before, before.value("theme").toString() == ThemeLibrary(m_paths).currentSlug());
+    QFile::remove(markerPath());
+    return true;
 }
 
 QString DesktopBridge::finishedMessage(const QString &message) const {
