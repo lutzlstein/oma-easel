@@ -1,10 +1,10 @@
-# Oma Easel
+# <img src="src/assets/logo.png" alt="" height="48" align="top"> Oma Easel
 
 Generates new background images for an installed [Omarchy](https://omarchy.org) theme, in the style of its existing backgrounds and colors, sized for your screens.
 
 New backgrounds go into `~/.config/omarchy/backgrounds/<theme>/`, where Omarchy picks them up for that theme's background cycle. Themes themselves are never modified.
 
-![Oma Easel with a batch for a 21:9 ultrawide and a rotated 9:16 monitor, in the Maine Autumn Dark theme](docs/screenshot.webp)
+![The Oma Easel dashboard in the Jade Horse theme, showing a 21:9 ultrawide and a rotated 9:16 monitor side by side, the background library below, and the Create panel on the right](docs/screenshot.webp)
 
 Make candidates for each of your screens at once, keep the ones you like, and choose what every monitor shows. A 9:16 monitor gets its own composition of a scene, not a crop of the ultrawide one.
 
