@@ -19,6 +19,7 @@ Item {
     ]
     property int pattern: -1
     property int frame: 0
+    property double stepped: 0
     readonly property var path: paths[Math.max(0, pattern)]
     function shuffle() {
         pattern = (pattern + 1 + Math.floor(Math.random() * (paths.length - 1))) % paths.length
@@ -31,7 +32,12 @@ Item {
     Connections {
         target: glyph.clock
         enabled: glyph.visible
+        // The glyph keeps its own pace, about five steps a second,
+        // whatever rate the clock runs at.
         function onTriggered() {
+            if (Date.now() - glyph.stepped < 190)
+                return
+            glyph.stepped = Date.now()
             if (++glyph.frame >= glyph.path.length)
                 glyph.shuffle()
         }
