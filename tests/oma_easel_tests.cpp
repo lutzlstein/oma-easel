@@ -1193,6 +1193,17 @@ private slots:
         QCOMPARE(kind.toString(), QString("imported"));
         QVERIFY(QFileInfo::exists(dir.filePath("download.png")));
 
+        // Compare is the latest batch: it opens once there is one, and the
+        // wipe pairs two of its results.
+        QVERIFY(window->property("hasBatch").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "showCompare"));
+        QCOMPARE(window->property("view").toInt(), 3);
+        studio.importFiles({dir.filePath("download.png")});
+        QCOMPARE(window->property("results").toList().size(), 2);
+        window->setProperty("wipe", true);
+        QVERIFY(window->property("wiping").toBool());
+        QVERIFY(window->property("wipeOther").toInt() != window->property("selected").toInt());
+
         // Without an image model, Generate hands over a prompt.
         window->setProperty("count", 2);
         QObject *scene = window->findChild<QObject *>("sceneField");

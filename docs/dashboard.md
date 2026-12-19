@@ -5,7 +5,7 @@
 ## Review the layout
 
 1. Look at the opening desktop. The launcher reads installed palettes, local backgrounds and Hyprland geometry. Without monitor data it shows an ultrawide and a portrait display. Matching shape folders provide the initial artwork where possible.
-2. In Create, try **Surprise me**, pick four images and press **Ctrl+Enter**. Select a result, compare it with the previous selection, then **Stage** it. Does the transition back to the desktop make the target clear?
+2. In Create, try **Surprise me**, pick four images and press **Ctrl+Enter**. In **Compare**, which shows the latest batch, wipe between two results, then **Stage** one. Does the transition back to the desktop make the target clear?
 3. Choose **Companion**, check the source and target, and pick a relationship. Generate sample candidates or select an existing library image and stage it. Check that both displays still make sense together.
 4. Save a set. Apply it, change one image and reset. Reopen the set from Sets. Expand the library and try the same task with a narrow window.
 5. Change creative themes without changing the desktop. Decide whether the palette, references and generation action have enough visual prominence.
@@ -25,7 +25,7 @@ The starting point is creation in the context of an Omarchy theme. The outcome i
 
 An **artwork** has a permanent original, provenance and creative history. A **generation** records the prompt, theme snapshot, model, settings, parent, references and sibling candidates. Save all successful candidates regardless of application. **Reuse settings** restores the inputs. A **recipe** saves reusable direction independently of outputs. A **reference** can guide style, palette, composition or subject. Prompt enhancement is deferred.
 
-Generate for one display, all displays or a custom size. For all displays, select the primary candidate before generating companions by default. Offer automatic continuation with the full job count visible. Compare candidates with synchronized zoom and a divider. Allow manual pairing across themes. A **companion** can recompose a scene, extend it, explore another view or complement it. Extension expresses intent without a guarantee of seamless edges.
+Generate for one display, all displays or a custom size. For all displays, select the primary candidate before generating companions by default. Offer automatic continuation with the full job count visible. Compare shows only the latest batch, with synchronized zoom and a divider; library images open in Image. Allow manual pairing across themes. A **companion** can recompose a scene, extend it, explore another view or complement it. Extension expresses intent without a guarantee of seamless edges.
 
 A **set** names a mapping of displays to artwork. Staging edits a working copy. Apply records a new baseline. Restore the last applied set on system theme changes. Detect plugin readiness and offer setup when independent assignment requires it. Keep creation and browsing available without the renderer.
 
