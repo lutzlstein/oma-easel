@@ -720,26 +720,32 @@ ApplicationWindow {
                     visible: win.width > 550
                 }
                 Pick {
+                    id: themePick
                     model: themes.map(t => t.replace(/-/g, " "))
                     currentIndex: themeIndex
                     Layout.preferredWidth: 205
                     Layout.minimumWidth: 100
+                    bottomPadding: 6
                     onActivated: i => {
                         themeIndex = i;
                         filter = 1;
                         if (making)
                             studio.loadTheme(themes[i]);
                     }
-                }
-                Row {
-                    visible: win.width > 1100
-                    spacing: 5
-                    Repeater {
-                        model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
-                        Rectangle {
-                            width: 14
-                            height: 14
-                            color: colors[modelData] || colors["color" + (index + 1)] || accent
+                    // The theme's hues as a 6px bar along the bottom edge, so
+                    // the preview fits at every width.
+                    Row {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 6
+                        Repeater {
+                            model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
+                            Rectangle {
+                                width: themePick.width / 6
+                                height: 6
+                                color: colors[modelData] || colors["color" + (index + 1)] || accent
+                            }
                         }
                     }
                 }
