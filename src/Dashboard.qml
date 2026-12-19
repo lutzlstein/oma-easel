@@ -910,6 +910,7 @@ ApplicationWindow {
                                         onDoubleClicked: view = 1
                                     }
                                     DropArea {
+                                        objectName: "display-" + index
                                         anchors.fill: parent
                                         onDropped: d => assign(d.source.art, index)
                                     }
@@ -1212,32 +1213,55 @@ ApplicationWindow {
                                 border.width: 2
                                 Art {
                                     id: thumb
+                                    objectName: "thumb-" + imageIndex
                                     art: imageIndex
                                     x: 4
                                     y: 4
                                     width: parent.width - 8
                                     height: parent.height - 8
                                     fillMode: Image.PreserveAspectFit
-                                    Drag.active: touch.drag.active
-                                    Drag.hotSpot.x: width / 2
-                                    Drag.hotSpot.y: height / 2
-                                    states: State {
-                                        when: touch.drag.active
-                                        ParentChange {
-                                            target: thumb
-                                            parent: win.contentItem
-                                        }
-                                    }
                                     MouseArea {
                                         id: touch
                                         anchors.fill: parent
                                         hoverEnabled: true
-                                        drag.target: thumb
+                                        // Dragging carries a copy (ghost) at window level, so the
+                                        // thumbnail stays in its cell and the gallery doesn't scroll.
+                                        preventStealing: true
+                                        property point origin
+                                        property bool dragged: false
+                                        onPressed: mouse => {
+                                            origin = Qt.point(mouse.x, mouse.y);
+                                            dragged = false;
+                                        }
+                                        onPositionChanged: mouse => {
+                                            if (!pressed || filter === 3)
+                                                return;
+                                            if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
+                                                return;
+                                            // The displays are the drop targets, so they come into view.
+                                            if (!dragged && !compact) {
+                                                view = 0;
+                                                expanded = false;
+                                            }
+                                            dragged = true;
+                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                            ghost.art = imageIndex;
+                                            ghost.x = p.x - ghost.width / 2;
+                                            ghost.y = p.y - ghost.height / 2;
+                                            ghost.Drag.active = true;
+                                        }
                                         onReleased: {
-                                            if (drag.active)
-                                                thumb.Drag.drop();
+                                            if (ghost.Drag.active)
+                                                ghost.Drag.drop();
+                                            ghost.Drag.active = false;
+                                        }
+                                        onCanceled: {
+                                            ghost.Drag.active = false;
+                                            dragged = false;
                                         }
                                         onClicked: {
+                                            if (dragged)
+                                                return;
                                             if (filter === 3) {
                                                 staged = modelData.items.slice();
                                                 if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
@@ -1251,7 +1275,7 @@ ApplicationWindow {
                                             page = 0;
                                         }
                                         onDoubleClicked: assign(imageIndex, target)
-                                        ToolTip.visible: containsMouse && !drag.active
+                                        ToolTip.visible: containsMouse && !thumb.Drag.active
                                         ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
                                     }
                                 }
@@ -1902,6 +1926,19 @@ ApplicationWindow {
                 }
             }
         }
+    }
+    // What a dragged thumbnail looks like while it is carried to a display
+    // or to the references.
+    Art {
+        id: ghost
+        visible: Drag.active
+        z: 20
+        width: 120
+        height: 76
+        opacity: .85
+        fillMode: Image.PreserveAspectFit
+        Drag.hotSpot.x: width / 2
+        Drag.hotSpot.y: height / 2
     }
     Rectangle {
         visible: message !== ""
