@@ -1228,6 +1228,23 @@ private slots:
         QVERIFY(window->property("wiping").toBool());
         QVERIFY(window->property("wipeOther").toInt() != window->property("selected").toInt());
 
+        // The library folds down by hand, and back.
+        QVERIFY(!window->property("libraryHidden").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "toggleLibrary"));
+        QVERIFY(window->property("libraryHidden").toBool());
+        QVERIFY(!findItem(quick->contentItem(), "thumb-1") || !findItem(quick->contentItem(), "thumb-1")->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(window, "toggleLibrary"));
+        QVERIFY(!window->property("libraryHidden").toBool());
+        // While a batch generates it hides itself.
+        const QVariant before = window->property("cells");
+        window->setProperty("cells", QVariantList{QVariantMap{{"art", -1}, {"state", "pending"}}});
+        window->setProperty("view", 3);
+        window->setProperty("keepLibrary", false);
+        QVERIFY(window->property("libraryAutoHidden").toBool());
+        QVERIFY(window->property("libraryHidden").toBool());
+        window->setProperty("cells", before);
+        QVERIFY(!window->property("libraryHidden").toBool());
+
         // Without an image model, Generate hands over a prompt.
         window->setProperty("count", 2);
         QObject *scene = window->findChild<QObject *>("sceneField");

@@ -168,6 +168,21 @@ ApplicationWindow {
     readonly property bool hasBatch: results.length > 0 || jobs.length > 0 || cells.length > 0
     readonly property bool wiping: view === 3 && wipe && results.length > 1
     readonly property int wipeOther: results.includes(partner) && partner !== selected ? partner : results.find(r => r !== selected) ?? selected
+    // The library folds down to its header, by hand or while a batch is
+    // generating; showing it during generation keeps it until the next one.
+    property bool libraryCollapsed: false
+    property bool keepLibrary: false
+    readonly property bool generatingNow: view === 3 && (making ? cells.some(c => c.state === "pending") : pendingGrid)
+    readonly property bool libraryAutoHidden: generatingNow && !keepLibrary && !libraryCollapsed && !expanded && !compact
+    readonly property bool libraryHidden: !compact && !expanded && (libraryCollapsed || libraryAutoHidden)
+    function toggleLibrary() {
+        if (libraryHidden) {
+            libraryCollapsed = false;
+            keepLibrary = true;
+        } else {
+            libraryCollapsed = true;
+        }
+    }
     function showCompare() {
         if (hasBatch)
             view = 3;
@@ -321,6 +336,7 @@ ApplicationWindow {
             wanted.filter(r => !studio.references.includes(r)).forEach(r => studio.toggleReference(r));
             studio.count = count;
             studio.scene = scene.text;
+            keepLibrary = false;
             studio.generateFor(screens[target].name, mode === 0 ? "" : localPath(pics[sourceArt]), intent);
             if (studio.manual && mode === 0) {
                 advanced = true;
@@ -356,6 +372,7 @@ ApplicationWindow {
                 batch = [match, ...batch.filter(i => i !== match)].slice(0, count);
         }
         serial += count;
+        keepLibrary = false;
         jobs = jobs.concat([
             {
                 name: scene.text.trim() || relations.model[relationship],
@@ -447,6 +464,7 @@ ApplicationWindow {
         ["Apply", "Ctrl+Shift+Enter", () => applyStaged()],
         ["Save set", "Ctrl+S", () => save.open()],
         ["Import images", "Ctrl+O", () => picker.open()],
+        ["Show or hide the library", "Ctrl+B", () => toggleLibrary()],
         ["Move selected to trash", "Shift+Delete", () => trashSelected()],
         ["Queue", "Ctrl+J", () => queue.open()],
         ["Settings", "Ctrl+,", () => settings.open()],
@@ -552,6 +570,10 @@ ApplicationWindow {
     Shortcut {
         sequence: "Shift+Del"
         onActivated: trashSelected()
+    }
+    Shortcut {
+        sequence: "Ctrl+B"
+        onActivated: toggleLibrary()
     }
     Shortcut {
         sequence: "Ctrl+J"
@@ -1133,14 +1155,33 @@ ApplicationWindow {
                         }
                     }
                     Rule {}
-                    Section {
-                        visible: !compact || page === 2
-                        text: "Backgrounds"
-                        Layout.leftMargin: 18
-                        Layout.topMargin: 9
-                    }
                     RowLayout {
                         visible: !compact || page === 2
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 9
+                        Layout.rightMargin: 9
+                        Layout.topMargin: 4
+                        Layout.bottomMargin: libraryHidden ? 4 : 0
+                        Btn {
+                            objectName: "libraryToggle"
+                            text: (compact ? "" : libraryHidden ? "▸ " : "▾ ") + "Backgrounds"
+                            font.bold: true
+                            enabled: !compact
+                            onClicked: toggleLibrary()
+                            ToolTip.visible: hovered && !compact
+                            ToolTip.text: (libraryHidden ? "Show" : "Hide") + " the library · Ctrl+B"
+                        }
+                        Txt {
+                            visible: libraryAutoHidden
+                            text: "hidden while generating"
+                            color: subtle
+                        }
+                        Item {
+                            Layout.fillWidth: true
+                        }
+                    }
+                    RowLayout {
+                        visible: (!compact || page === 2) && !libraryHidden
                         Layout.fillWidth: true
                         Layout.margins: 9
                         Layout.topMargin: 3
@@ -1148,7 +1189,7 @@ ApplicationWindow {
                         // Tab order differs from the filter codes: 0 all, 1 theme,
                         // 2 stars, 3 sets, 4 results, 5 imports.
                         Repeater {
-                            model: work.width > 730 ? [["Theme", 1], ["Stars", 2], ["Sets", 3], ["All", 0], ["Results", 4], ["Imports", 5]]
+                            model: work.width > 730 ? [["Theme", 1], ["Stars", 2], ["Sets", 3], ["All", 0], ["Generated", 4], ["Imports", 5]]
                                                     : [["Theme", 1], ["Stars", 2], ["Sets", 3], ["All", 0]]
                             Btn {
                                 text: modelData[0]
@@ -1184,7 +1225,7 @@ ApplicationWindow {
                     }
                     GridView {
                         id: gallery
-                        visible: !compact || page === 2
+                        visible: (!compact || page === 2) && !libraryHidden
                         Layout.fillWidth: true
                         Layout.fillHeight: expanded || compact
                         Layout.preferredHeight: win.height > 1050 ? 94 * Math.floor(win.height * 0.42 / 94) : win.height < 760 || win.width < 1100 ? 94 : 188
@@ -1988,9 +2029,11 @@ ApplicationWindow {
     // Closing the window ends a preview the way Revert does.
     onClosing: revertPreview()
     Component.onCompleted: {
-        // --open=settings (or queue, palette, keys) opens it, for screenshots.
+        // --open=settings (or queue, palette, keys, collapsed) opens it, for screenshots.
         const opening = (Qt.application.arguments.find(a => a.startsWith("--open=")) || "").slice(7);
         const surfaces = {settings: settings, queue: queue, keys: keys};
+        if (opening === "collapsed")
+            libraryCollapsed = true;
         if (opening === "palette")
             commandPalette.show();
         else if (surfaces[opening])
