@@ -1180,6 +1180,30 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "label", Q_RETURN_ARG(QVariant, named), Q_ARG(QVariant, 1)));
         QCOMPARE(named.toString(), QString("Misty harbor · 1"));
 
+        // A library thumbnail dragged onto a display is staged there.
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        QVERIFY(quick);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+        window->setProperty("filter", 0);
+        // Even from the Image view: dragging brings the displays back.
+        window->setProperty("view", 1);
+        QQuickItem *thumb = nullptr;
+        QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-1")) && thumb->width() > 0);
+        auto *display = findItem(quick->contentItem(), "display-0");
+        QVERIFY(display);
+        QTest::qWait(50);
+        const QPoint from = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+        const QPoint to = display->mapToScene(QPointF(display->width() / 2, display->height() / 2)).toPoint();
+        QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, from);
+        for (int step = 1; step <= 20; ++step)
+            QTest::mouseMove(quick, from + (to - from) * step / 20, 10);
+        QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, to, 10);
+        QTRY_COMPARE(window->property("staged").toList().value(0).toInt(), 1);
+        // The thumbnail itself stays in its cell.
+        QCOMPARE(thumb->x(), 4.0);
+
         // An import is copied into the library and shows as a result.
         studio.importFiles({dir.filePath("download.png")});
         const QVariantList cells = window->property("cells").toList();
@@ -1427,6 +1451,17 @@ private slots:
     }
 
 private:
+    // Delegates are visual children, not QObject children.
+    static QQuickItem *findItem(QQuickItem *root, const QString &name)
+    {
+        if (root->objectName() == name)
+            return root;
+        for (QQuickItem *child : root->childItems())
+            if (QQuickItem *found = findItem(child, name))
+                return found;
+        return nullptr;
+    }
+
     static void write(const QString &path, const QByteArray &contents)
     {
         QDir().mkpath(QFileInfo(path).absolutePath());
