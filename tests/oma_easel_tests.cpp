@@ -431,11 +431,46 @@ private slots:
         QCOMPARE(imported, QStringList({Library::candidatePath(batch, 0)}));
         QCOMPARE(QImage(imported.first()).size(), QSize(64, 32));
         QVERIFY(QFileInfo::exists(dir.filePath("download.jpg")));
+        // The copy lives in the artwork library and remembers its source.
+        QVERIFY(batch.startsWith(paths.artwork + "/nord/"));
+        const QJsonObject source = Library::readBatch(batch).value("imports").toObject().value("candidate-1.png").toObject();
+        QCOMPARE(source.value("source").toString(), dir.filePath("download.jpg"));
+        QVERIFY(!source.value("importedAt").toString().isEmpty());
 
         // A second import continues the numbering; a non-image is refused.
         QCOMPARE(Library::importInto(batch, {dir.filePath("download.jpg")}, &error).first(), Library::candidatePath(batch, 1));
         QVERIFY(Library::importInto(batch, {dir.filePath("notes.txt")}, &error).isEmpty());
         QVERIFY(error.contains("notes.txt"));
+    }
+
+    void migratesCacheBatchesOnce()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        const QString old = paths.cache + "/nord/20260101-120000-000";
+        write(old + "/batch.json", QJsonDocument(QJsonObject{{"scene", "lake"}, {"references", QJsonArray{old + "/candidate-1.png"}}}).toJson());
+        QImage image(64, 32, QImage::Format_RGB32);
+        image.fill(Qt::darkBlue);
+        QVERIFY(image.save(old + "/candidate-1.png"));
+        // A kept master records the candidate it came from; Qt's own caches
+        // sit beside the batches and stay.
+        write(paths.data + "/nord/1-lake.json", QJsonDocument(QJsonObject{{"candidate", old + "/candidate-1.png"}}).toJson());
+        write(paths.cache + "/qmlcache/x.qmlc", "cache");
+
+        QCOMPARE(Library::migrateCache(paths), 1);
+        const QString now = paths.artwork + "/nord/20260101-120000-000";
+        QCOMPARE(QImage(now + "/candidate-1.png").size(), QSize(64, 32));
+        QVERIFY(!QFileInfo::exists(old));
+        QVERIFY(QFileInfo::exists(paths.cache + "/qmlcache/x.qmlc"));
+        QCOMPARE(Library::readBatch(now).value("references").toArray().first().toString(), now + "/candidate-1.png");
+        QFile sidecar(paths.data + "/nord/1-lake.json");
+        QVERIFY(sidecar.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(sidecar.readAll()).object().value("candidate").toString(), now + "/candidate-1.png");
+
+        // Only once: a batch that appears in the cache later stays there.
+        write(paths.cache + "/nord/later/batch.json", "{}");
+        QCOMPARE(Library::migrateCache(paths), 0);
+        QVERIFY(QFileInfo::exists(paths.cache + "/nord/later/batch.json"));
     }
 
     void studioManualFlow()
@@ -634,14 +669,14 @@ private slots:
         write(paths.stockThemes + "/other/colors.toml", "accent = \"#ffffff\"\n");
         write(paths.currentThemeName, "nord\n");
         Target wide{120, 50, {}, {"DP-3", "HDMI-A-1"}}, tall{50, 90, {}, {"DP-2"}};
-        const QString batch = paths.cache + "/other/01-main";
+        const QString batch = paths.artwork + "/other/01-main";
         write(batch + "/batch.json", QJsonDocument(QJsonObject{{"scene", "green hills"}, {"target", wide.toJson()}}).toJson());
         const QString main = Library::candidatePath(batch, 0);
         QImage landscape(240, 100, QImage::Format_RGB32), portrait(50, 90, QImage::Format_RGB32);
         landscape.fill(Qt::blue);
         portrait.fill(Qt::yellow);
         QVERIFY(landscape.save(main));
-        const QString companions = paths.cache + "/other/02-companions";
+        const QString companions = paths.artwork + "/other/02-companions";
         write(companions + "/batch.json", QJsonDocument(QJsonObject{{"scene", "green hills"}, {"target", tall.toJson()},
                                                                          {"companionOf", main}}).toJson());
         const QString companion = Library::candidatePath(companions, 0);
@@ -748,13 +783,13 @@ private slots:
         write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
         write(paths.currentThemeName, "nord\n");
         Target wide{120, 50, {}, {"DP-3"}}, tall{50, 90, {}, {"DP-2"}};
-        const QString batch = paths.cache + "/nord/01";
+        const QString batch = paths.artwork + "/nord/01";
         write(batch + "/batch.json", QJsonDocument(QJsonObject{{"target", wide.toJson()}}).toJson());
         QImage image(120, 50, QImage::Format_RGB32);
         image.fill(Qt::blue);
         const QString main = Library::candidatePath(batch, 0);
         QVERIFY(image.save(main));
-        const QString companions = paths.cache + "/nord/02";
+        const QString companions = paths.artwork + "/nord/02";
         write(companions + "/batch.json", QJsonDocument(QJsonObject{{"target", tall.toJson()}, {"companionOf", main}}).toJson());
         const QString first = Library::candidatePath(companions, 0);
         QVERIFY(image.save(first));
@@ -783,13 +818,13 @@ private slots:
         write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
         write(paths.currentThemeName, "nord\n");
         const Target wide{120, 50, {}, {"DP-3"}}, tall{50, 90, {}, {"DP-2"}};
-        const QString batch = paths.cache + "/nord/01";
+        const QString batch = paths.artwork + "/nord/01";
         write(batch + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", wide.toJson()}}).toJson());
         const QString main = Library::candidatePath(batch, 0);
         QImage image(120, 50, QImage::Format_RGB32);
         image.fill(Qt::blue);
         QVERIFY(image.save(main));
-        const QString companions = paths.cache + "/nord/02";
+        const QString companions = paths.artwork + "/nord/02";
         write(companions + "/batch.json", QJsonDocument(QJsonObject{{"scene", "hills"}, {"target", tall.toJson()}, {"companionOf", main}}).toJson());
         const QString companion = Library::candidatePath(companions, 0);
         QVERIFY(image.save(companion));

@@ -14,6 +14,7 @@
 
 #include "cli.h"
 #include "desktopbridge.h"
+#include "library.h"
 #include "paths.h"
 #include "studio.h"
 #include "theme.h"
@@ -33,6 +34,8 @@ int main(int argc, char *argv[]) {
 
     QGuiApplication app(argc, argv);
     Paths::migrateLegacy();
+    // Candidates used to live in the cache; they are permanent now.
+    Library::migrateCache(Paths::defaults());
     // The working name lives here (and in the binary, package, and desktop
     // file names); the window reads it from Qt.application.displayName.
     app.setApplicationName("oma-easel");

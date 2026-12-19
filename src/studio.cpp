@@ -723,7 +723,7 @@ QHash<QString, QString> Studio::keptCandidates() const {
 // candidates still on disk.
 void Studio::reloadHistory() {
     const QHash<QString, QString> kept = keptCandidates();
-    const QDir root(m_paths.cache + "/" + m_theme.slug);
+    const QDir root(m_paths.artwork + "/" + m_theme.slug);
     QVariantList history;
     QStringList batches = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     std::reverse(batches.begin(), batches.end());
@@ -784,10 +784,15 @@ QString Studio::buildPrompt(const Target &target, bool recompose) const {
                                 recompose);
 }
 
-// How a batch was made. Each shape records its own prompt, and each
-// candidate which shape it is for, so keeping one later sizes it right.
+// How a batch was made: the generation's record. Each shape records its own
+// prompt, and each candidate which shape it is for, so keeping one later
+// sizes it right. The palette is copied in, so the record still says what
+// the theme looked like after the theme changes.
 QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shapes, int count, bool recompose) const {
     const QList<Target> made = shapes.isEmpty() ? QList<Target>{m_target} : shapes;
+    QJsonObject palette;
+    for (auto it = m_theme.colors.cbegin(); it != m_theme.colors.cend(); ++it)
+        palette.insert(it.key(), it.value());
     QJsonArray shapeList;
     QJsonObject byCandidate;
     int index = 0;
@@ -807,6 +812,9 @@ QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shape
             {"backend", backend},
             {"model", backend == "openai" ? m_settings.openaiModel() : backend == "gemini" ? m_settings.geminiModel() : QString()},
             {"theme", m_theme.slug},
+            {"themeName", m_theme.name},
+            {"palette", palette},
+            {"count", count},
             {"target", made.first().toJson()},
             {"createdAt", QDateTime::currentDateTime().toString(Qt::ISODate)}};
 }
@@ -835,11 +843,15 @@ void Studio::generate() {
 
 // One batch with `m_count` candidates for each shape. A companion batch
 // recomposes `companionOf` for the other shapes instead of making new scenes.
-void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf) {
+void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
+                        const QString &parent) {
     QString error;
     QJsonObject info = batchInfo(m_backend, shapes, m_count, recompose);
     if (!companionOf.isEmpty())
         info.insert("companionOf", companionOf);
+    // Lineage: the image this generation started from, if any.
+    if (!companionOf.isEmpty() || !parent.isEmpty())
+        info.insert("parent", parent.isEmpty() ? companionOf : parent);
     m_batch = m_store.createBatch(m_theme.slug, info, &error);
     if (m_batch.isEmpty()) {
         setMessage(error);
@@ -1055,7 +1067,7 @@ void Studio::vary(int index, const QString &change) {
     if (manual() || m_scene.trimmed().isEmpty() || busy())
         generate();
     else
-        startBatch({shape}, false, {});
+        startBatch({shape}, false, {}, m_candidates.at(index).path);
 }
 
 void Studio::companion(int index) {

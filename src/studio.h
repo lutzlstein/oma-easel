@@ -218,7 +218,8 @@ private:
     QString buildPrompt(const Target &target, bool recompose = false) const;
     QJsonObject batchInfo(const QString &backend, const QList<Target> &shapes = {}, int count = 0,
                           bool recompose = false) const;
-    void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf);
+    void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
+                    const QString &parent = {});
     void startCompanion(const QString &source, const QList<Target> &shapes, const QString &scene);
     QList<Target> companionShapes(const QString &path) const;
     QList<Target> enabledShapes() const;
