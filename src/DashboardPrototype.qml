@@ -48,7 +48,29 @@ ApplicationWindow {
     readonly property bool live: typeof desktop !== "undefined"
     property bool integration: live ? desktop.perScreen : true
     property var applying: null
-    readonly property var pics: dataSet.images.concat(imports)
+    // Images saved during this session, and the theme each belongs to.
+    property var added: []
+    property var addedOrigins: []
+    function origin(i) {
+        return i < dataSet.origins.length ? dataSet.origins[i] : addedOrigins[added.indexOf(pics[i])];
+    }
+    function assignments(items) {
+        return screens.map((m, i) => ({
+            name: m.name,
+            path: pics[items[i]]
+        }));
+    }
+    // A saved set as the dashboard holds it: one image index per screen.
+    function toSet(record) {
+        const shown = record.displays || {};
+        const items = screens.map(m => pics.indexOf(shown[m.name] || record.background));
+        return items.includes(-1) ? null : {
+            name: record.name,
+            theme: record.theme,
+            items: items
+        };
+    }
+    readonly property var pics: dataSet.images.concat(imports, added)
     Files.FileDialog {
         id: picker
         nameFilters: ["Images (*.webp *.jpg *.jpeg *.png)"]
@@ -94,7 +116,7 @@ ApplicationWindow {
     readonly property var initial: screens.map(m => {
         let best = 0, diff = Infinity;
         for (let i = 1; i < dataSet.images.length; i++) {
-            if (!pics[i].endsWith("/" + pics[0].split("/").pop()) || dataSet.origins[i] !== dataSet.origins[0])
+            if (!pics[i].endsWith("/" + pics[0].split("/").pop()) || origin(i) !== origin(0))
                 continue;
             const ratio = pics[i].split("/").slice(-2)[0].match(/^(\d+)x(\d+)$/);
             if (!ratio)
@@ -111,7 +133,7 @@ ApplicationWindow {
     property var applied: initial.slice()
     property var favorites: []
     property var refs: []
-    property var sets: []
+    property var sets: live && dataSet.sets ? dataSet.sets.map(toSet).filter(s => s) : []
     property var results: []
     property var jobs: []
     property int serial: 0
@@ -124,7 +146,7 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var library: pics.map((_, i) => i).filter(i => (filter === 0 || (filter === 4 && candidates.includes(i)) || (filter === 5 && imports.includes(pics[i])) || (filter === 1 && dataSet.origins[i] === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    property var library: pics.map((_, i) => i).filter(i => (filter === 0 || (filter === 4 && candidates.includes(i)) || (filter === 5 && imports.includes(pics[i])) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
     function label(i) {
         return decodeURIComponent(pics[i].split("/").pop()).replace(/\.[^.]+$/, "").replace(/[-_]/g, " ");
     }
@@ -179,7 +201,7 @@ ApplicationWindow {
             notify("Describe a scene or try Surprise me");
             return;
         }
-        let pool = pics.map((_, i) => i).filter(i => dataSet.origins[i] === themeName && i !== selected);
+        let pool = pics.map((_, i) => i).filter(i => origin(i) === themeName && i !== selected);
         if (pool.length < count)
             pool = pics.map((_, i) => i);
         let batch = Array.from({
@@ -192,7 +214,7 @@ ApplicationWindow {
             const match = pool.find(i => {
                 const parts = pics[i].split("/");
                 const shape = parts[parts.length - 2].match(/^(\d+)x(\d+)$/);
-                return shape && parts.pop() === name && dataSet.origins[i] === dataSet.origins[sourceArt] && Math.abs(Math.log(shape[1] / shape[2] / ratio)) < 0.1;
+                return shape && parts.pop() === name && origin(i) === origin(sourceArt) && Math.abs(Math.log(shape[1] / shape[2] / ratio)) < 0.1;
             });
             if (match !== undefined)
                 batch = [match, ...batch.filter(i => i !== match)].slice(0, count);
@@ -782,10 +804,7 @@ ApplicationWindow {
                             onClicked: {
                                 if (live) {
                                     applying = staged.slice();
-                                    desktop.apply(screens.map((m, i) => ({
-                                        name: m.name,
-                                        path: pics[applying[i]]
-                                    })));
+                                    desktop.apply(assignments(applying), themeName);
                                     return;
                                 }
                                 if (!integration && screens.length > 1) {
@@ -896,6 +915,8 @@ ApplicationWindow {
                                         onClicked: {
                                             if (filter === 3) {
                                                 staged = modelData.items.slice();
+                                                if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
+                                                    themeIndex = themes.indexOf(modelData.theme);
                                                 view = 0;
                                             } else {
                                                 choose(imageIndex);
@@ -906,7 +927,7 @@ ApplicationWindow {
                                         }
                                         onDoubleClicked: assign(imageIndex, target)
                                         ToolTip.visible: containsMouse && !drag.active
-                                        ToolTip.text: label(imageIndex)
+                                        ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
                                     }
                                 }
                                 Rectangle {
@@ -976,7 +997,7 @@ ApplicationWindow {
                             }
                             Txt {
                                 visible: inspect
-                                text: dataSet.origins[selected] || "Imported"
+                                text: origin(selected) || "Imported"
                                 color: subtle
                             }
                             Pick {
@@ -1257,16 +1278,42 @@ ApplicationWindow {
         title: "Save desktop set"
         modal: true
         standardButtons: Dialog.Save | Dialog.Cancel
-        TextField {
-            id: setName
-            text: "Set " + (sets.length + 1)
-        }
-        onAccepted: sets = sets.concat([
-            {
-                name: setName.text,
-                items: staged.slice()
+        Column {
+            spacing: 6
+            TextField {
+                id: setName
+                text: "Set " + (sets.length + 1)
             }
-        ])
+            Txt {
+                visible: live
+                text: "Saves to " + themeName + "'s backgrounds"
+                color: subtle
+            }
+        }
+        onAccepted: {
+            if (!live) {
+                sets = sets.concat([
+                    {
+                        name: setName.text,
+                        items: staged.slice()
+                    }
+                ]);
+                return;
+            }
+            const result = desktop.saveSet(themeName, setName.text, assignments(staged));
+            if (!result.ok) {
+                notify(result.message);
+                return;
+            }
+            const fresh = result.files.filter(f => !pics.includes(f));
+            addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
+            added = added.concat(fresh);
+            const set = toSet(result.set);
+            sets = sets.filter(s => s.name !== setName.text || s.theme !== themeName).concat(set ? [set] : []);
+            if (set)
+                staged = set.items.slice();
+            notify(result.message);
+        }
     }
     Dialog {
         id: queue

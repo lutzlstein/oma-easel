@@ -28,6 +28,7 @@ public:
     struct Commands {
         QString hyprctl = "hyprctl";
         QString setBackground = "omarchy-theme-bg-set";
+        QString setTheme = "omarchy-theme-set";
         QString shell = "omarchy-shell";
     };
     struct Options {
@@ -49,17 +50,40 @@ public:
     bool busy() const { return m_busy; }
 
     // `assignments` lists {name, path} per display; a path may be a file
-    // URL. Finishes with applyFinished, also when nothing was changed.
-    Q_INVOKABLE void apply(const QVariantList &assignments);
+    // URL. Switches to `theme` first when it is not the current theme, and
+    // saves versions in that theme. Finishes with applyFinished, also when
+    // nothing was changed.
+    Q_INVOKABLE void apply(const QVariantList &assignments, const QString &theme = QString());
+    // Saves the set as one of the theme's backgrounds, with a version for
+    // each other shape, so the theme's background cycle shows the whole set.
+    // Returns {ok, message, set, files}; the set is also recorded for the
+    // next start.
+    Q_INVOKABLE QVariantMap saveSet(const QString &theme, const QString &name, const QVariantList &assignments);
 
 signals:
     void busyChanged();
     void applyFinished(bool ok, const QString &message);
 
 private:
+    struct Plan {
+        QList<Monitor> displays;           // largest first
+        QHash<QString, QString> wanted;    // display -> canonical image
+        QHash<QString, QString> shapeOf;   // display -> shape key
+        QHash<QString, QString> byShape;   // shape key -> image
+        QHash<QString, QString> shapeOwner;
+        QString main;
+        QString mainShape;
+    };
+    struct Copy { QString from, to; };
+    bool resolve(const QVariantList &assignments, Plan *plan, QString *error) const;
+    QString themeFolder(const QString &theme) const;
+    bool planVersions(const Plan &plan, const QString &theme, const QString &background, QList<Copy> *copies,
+                      QHash<QString, QString> *shows, QString *error) const;
+    bool copyAll(const QList<Copy> &copies, QString *error) const;
+    QString finishedMessage(const QString &message) const;
     QList<Monitor> monitors() const;
     QHash<QString, QString> shown() const;
-    bool run(const QString &command, const QStringList &arguments, QString *error) const;
+    bool run(const QString &command, const QStringList &arguments, QString *error, int timeout = 10000) const;
     void fail(const QString &message);
     void verify();
 
@@ -68,5 +92,6 @@ private:
     bool m_busy = false;
     QHash<QString, QString> m_expected;   // display name -> canonical path
     int m_attempts = 0;
+    QString m_appliedTheme;
     QTimer m_verify;
 };

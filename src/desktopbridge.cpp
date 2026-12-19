@@ -4,11 +4,15 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QProcess>
 #include <QSet>
 #include <QUrl>
 #include <algorithm>
 
+#include "library.h"
 #include "themelibrary.h"
 
 namespace {
@@ -116,7 +120,21 @@ QVariantMap DesktopBridge::collect() const {
         displays << QVariantMap{{"name", monitor.name}, {"x", monitor.x}, {"y", monitor.y},
                                 {"w", monitor.width / monitor.scale}, {"h", monitor.height / monitor.scale}};
 
+    // Saved sets whose images are all still there.
+    QVariantList sets;
+    QFile store(m_paths.data + "/sets.json");
+    if (store.open(QIODevice::ReadOnly))
+        for (const QJsonValue &value : QJsonDocument::fromJson(store.readAll()).array()) {
+            const QVariantMap set = value.toObject().toVariantMap();
+            bool present = QFileInfo(QUrl(set.value("background").toString()).toLocalFile()).isFile();
+            for (const QVariant &path : set.value("displays").toMap())
+                present = present && QFileInfo(QUrl(path.toString()).toLocalFile()).isFile();
+            if (present)
+                sets << set;
+        }
+
     return {{"themes", themes},
+            {"sets", sets},
             {"images", images},
             {"origins", origins},
             {"displays", displays},
@@ -142,10 +160,10 @@ bool DesktopBridge::perScreen() const {
     return !shown().isEmpty();
 }
 
-bool DesktopBridge::run(const QString &command, const QStringList &arguments, QString *error) const {
+bool DesktopBridge::run(const QString &command, const QStringList &arguments, QString *error, int timeout) const {
     QProcess process;
     process.start(command, arguments);
-    if (!process.waitForFinished(10000) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+    if (!process.waitForFinished(timeout) || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         *error = tr("Could not apply the backgrounds: %1 %2 failed. %3")
                      .arg(command, arguments.join(' '), QString::fromUtf8(process.readAllStandardError()).trimmed());
         return false;
@@ -162,126 +180,241 @@ void DesktopBridge::fail(const QString &message) {
     emit applyFinished(false, message);
 }
 
-void DesktopBridge::apply(const QVariantList &assignments) {
-    if (m_busy)
-        return;
-
-    QList<Monitor> displays = monitors();
-    if (displays.isEmpty())
-        return fail(tr("No connected displays were found. Nothing was changed."));
-    QHash<QString, QString> wanted;
+bool DesktopBridge::resolve(const QVariantList &assignments, Plan *plan, QString *error) const {
+    plan->displays = monitors();
+    if (plan->displays.isEmpty()) {
+        *error = tr("No connected displays were found. Nothing was changed.");
+        return false;
+    }
+    QHash<QString, QString> given;
     for (const QVariant &value : assignments) {
         const QVariantMap entry = value.toMap();
         const QString raw = entry.value("path").toString();
         const QUrl url(raw);
-        wanted.insert(entry.value("name").toString(), url.isLocalFile() ? url.toLocalFile() : raw);
+        given.insert(entry.value("name").toString(), url.isLocalFile() ? url.toLocalFile() : raw);
     }
-    for (const Monitor &monitor : displays) {
-        const QString path = wanted.value(monitor.name);
-        if (path.isEmpty())
-            return fail(tr("Stage an image for %1 before applying. Nothing was changed.").arg(monitor.name));
-        if (!QFileInfo(path).isFile())
-            return fail(tr("%1 no longer exists. Nothing was changed.").arg(path));
-        wanted.insert(monitor.name, canonical(path));
+    for (const Monitor &monitor : plan->displays) {
+        const QString path = given.value(monitor.name);
+        if (path.isEmpty()) {
+            *error = tr("Stage an image for %1 first. Nothing was changed.").arg(monitor.name);
+            return false;
+        }
+        if (!QFileInfo(path).isFile()) {
+            *error = tr("%1 no longer exists. Nothing was changed.").arg(path);
+            return false;
+        }
+        plan->wanted.insert(monitor.name, canonical(path));
     }
 
     // The largest display's image becomes the background; the others show
     // versions of it.
-    std::stable_sort(displays.begin(), displays.end(), [](const Monitor &a, const Monitor &b) {
+    std::stable_sort(plan->displays.begin(), plan->displays.end(), [](const Monitor &a, const Monitor &b) {
         return double(a.width) * a.height > double(b.width) * b.height;
     });
-    const QString main = wanted.value(displays.first().name);
+    plan->main = plan->wanted.value(plan->displays.first().name);
+
+    // One image per shape: the renderer picks a version by shape alone.
+    for (const Target &shape : Screens::shapes(plan->displays))
+        for (const QString &name : shape.monitors)
+            plan->shapeOf.insert(name, shape.key());
+    plan->mainShape = plan->shapeOf.value(plan->displays.first().name);
+    for (const Monitor &monitor : plan->displays) {
+        const QString key = plan->shapeOf.value(monitor.name);
+        const QString path = plan->wanted.value(monitor.name);
+        if (plan->byShape.contains(key) && plan->byShape.value(key) != path) {
+            *error = tr("%1 and %2 have the same shape, so they must show the same image. Nothing was changed.")
+                         .arg(plan->shapeOwner.value(key), monitor.name);
+            return false;
+        }
+        plan->byShape.insert(key, path);
+        plan->shapeOwner.insert(key, monitor.name);
+    }
+    return true;
+}
+
+QString DesktopBridge::themeFolder(const QString &theme) const {
+    for (const QString &root : {m_paths.userThemes, m_paths.stockThemes})
+        if (QFileInfo(root + "/" + theme).isDir())
+            return root + "/" + theme;
+    return {};
+}
+
+// Every copy that makes each shape's image a version of `background` in
+// the theme, and what the renderer will then show for each shape.
+bool DesktopBridge::planVersions(const Plan &plan, const QString &theme, const QString &background,
+                                 QList<Copy> *copies, QHash<QString, QString> *shows, QString *error) const {
+    const QString base = QFileInfo(background).completeBaseName();
+    const QString userFolder = m_paths.userBackgrounds + "/" + theme;
+    const QString ownFolder = themeFolder(theme) + "/backgrounds";
+    for (auto it = plan.byShape.begin(); it != plan.byShape.end(); ++it) {
+        const QString &path = it.value();
+        if (it.key() == plan.mainShape || path == plan.main)
+            continue;
+        const QString existingUser = fileNamed(userFolder + "/" + it.key(), base);
+        const QString existingTheme = fileNamed(ownFolder + "/" + it.key(), base);
+        if (!existingUser.isEmpty() && sameContents(existingUser, path)) {
+            shows->insert(it.key(), canonical(existingUser));
+            continue;
+        }
+        if (!existingTheme.isEmpty() && sameContents(existingTheme, path)) {
+            shows->insert(it.key(), canonical(existingTheme));
+            continue;
+        }
+        if (!existingUser.isEmpty()) {
+            *error = tr("%1 already has a %2 version of %3 (%4), and it is a different image. "
+                        "Stage that version or remove it first. Nothing was changed.")
+                         .arg(plan.shapeOwner.value(it.key()), it.key(), shortName(background), existingUser);
+            return false;
+        }
+        copies->append({path, userFolder + "/" + it.key() + "/" + base + "." + QFileInfo(path).suffix()});
+        shows->insert(it.key(), copies->last().to);
+    }
+    return true;
+}
+
+bool DesktopBridge::copyAll(const QList<Copy> &copies, QString *error) const {
+    for (const Copy &copy : copies)
+        if (!QDir().mkpath(QFileInfo(copy.to).absolutePath()) || !QFile::copy(copy.from, copy.to)) {
+            *error = tr("Could not save %1 as %2.").arg(copy.from, copy.to);
+            return false;
+        }
+    return true;
+}
+
+QVariantMap DesktopBridge::saveSet(const QString &theme, const QString &name, const QVariantList &assignments) {
+    auto failed = [](const QString &message) { return QVariantMap{{"ok", false}, {"message", message}}; };
+    if (themeFolder(theme).isEmpty())
+        return failed(tr("%1 is not an installed Omarchy theme. Nothing was saved.").arg(theme));
+    Plan plan;
+    QString error;
+    if (!resolve(assignments, &plan, &error))
+        return failed(error.replace("Nothing was changed.", "Nothing was saved."));
+
+    // The background joins the theme's cycle: kept as it is when it already
+    // belongs to the theme, otherwise copied in under the set's name.
+    const QString userFolder = m_paths.userBackgrounds + "/" + theme;
+    const QString ownFolder = themeFolder(theme) + "/backgrounds";
+    const QString parent = QFileInfo(plan.main).absolutePath();
+    QList<Copy> copies;
+    QHash<QString, QString> shows;
+    QString background;
+    if (parent == canonical(userFolder) || parent == canonical(ownFolder)) {
+        if (planVersions(plan, theme, plan.main, &copies, &shows, &error))
+            background = plan.main;
+        copies.clear();
+        shows.clear();
+    }
+    if (background.isEmpty()) {
+        QStringList existing;
+        for (const QString &folder : {userFolder, ownFolder})
+            for (const QString &file : QDir(folder).entryList(QDir::Files))
+                existing << file;
+        background = userFolder + "/" + QString::number(Library::nextNumber(existing)) + "-"
+                     + Library::slugify(name) + "." + QFileInfo(plan.main).suffix();
+        copies.append({plan.main, background});
+    }
+    if (!planVersions(plan, theme, background, &copies, &shows, &error))
+        return failed(error.replace("Nothing was changed.", "Nothing was saved."));
+    if (!copyAll(copies, &error))
+        return failed(error);
+    background = canonical(background);
+    for (auto it = shows.begin(); it != shows.end(); ++it)
+        it.value() = canonical(it.value());
+
+    QVariantMap displays;
+    QStringList files{QUrl::fromLocalFile(background).toString()};
+    for (const Monitor &monitor : plan.displays) {
+        const QString shown = shows.value(plan.shapeOf.value(monitor.name), background);
+        displays.insert(monitor.name, QUrl::fromLocalFile(shown).toString());
+        if (!files.contains(displays.value(monitor.name).toString()))
+            files << displays.value(monitor.name).toString();
+    }
+    const QVariantMap set{{"name", name}, {"theme", theme}, {"background", files.first()}, {"displays", displays}};
+
+    QJsonArray records;
+    QFile store(m_paths.data + "/sets.json");
+    if (store.open(QIODevice::ReadOnly))
+        records = QJsonDocument::fromJson(store.readAll()).array();
+    store.close();
+    for (int i = records.size() - 1; i >= 0; --i) {
+        const QJsonObject record = records.at(i).toObject();
+        if (record.value("name").toString() == name && record.value("theme").toString() == theme)
+            records.removeAt(i);
+    }
+    records.append(QJsonObject::fromVariantMap(set));
+    QDir().mkpath(m_paths.data);
+    if (!store.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || store.write(QJsonDocument(records).toJson()) < 0)
+        return failed(tr("The images were saved to %1, but the set could not be recorded in %2.")
+                          .arg(theme, store.fileName()));
+    return {{"ok", true},
+            {"message", tr("Saved %1 to %2's backgrounds.").arg(name, theme)},
+            {"set", set},
+            {"files", files}};
+}
+
+void DesktopBridge::apply(const QVariantList &assignments, const QString &requestedTheme) {
+    if (m_busy)
+        return;
+    Plan plan;
+    QString error;
+    if (!resolve(assignments, &plan, &error))
+        return fail(error);
+    const QString current = ThemeLibrary(m_paths).currentSlug();
+    const QString theme = requestedTheme.isEmpty() ? current : requestedTheme;
+    if (theme.isEmpty() || themeFolder(theme).isEmpty())
+        return fail(tr("%1 is not an installed Omarchy theme. Nothing was changed.")
+                        .arg(theme.isEmpty() ? tr("No theme") : theme));
     QSet<QString> distinct;
-    for (const Monitor &monitor : displays)
-        distinct.insert(wanted.value(monitor.name));
+    for (const Monitor &monitor : plan.displays)
+        distinct.insert(plan.wanted.value(monitor.name));
     const bool renderer = perScreen();
     if (distinct.size() > 1 && !renderer)
         return fail(tr("Showing a different image on each display needs the Oma Easel background renderer, "
                        "which is not running. Nothing was changed."));
 
-    // One image per shape: the renderer picks a version by shape alone.
-    QHash<QString, QString> shapeOf;
-    for (const Target &shape : Screens::shapes(displays))
-        for (const QString &name : shape.monitors)
-            shapeOf.insert(name, shape.key());
-    QHash<QString, QString> byShape;
-    QHash<QString, QString> shapeOwner;
-    for (const Monitor &monitor : displays) {
-        const QString key = shapeOf.value(monitor.name);
-        const QString path = wanted.value(monitor.name);
-        if (byShape.contains(key) && byShape.value(key) != path)
-            return fail(tr("%1 and %2 have the same shape, so they must show the same image. Nothing was changed.")
-                            .arg(shapeOwner.value(key), monitor.name));
-        byShape.insert(key, path);
-        shapeOwner.insert(key, monitor.name);
-    }
-
     // Plan every copy before changing anything.
-    const QString slug = ThemeLibrary(m_paths).currentSlug();
-    const QString base = QFileInfo(main).completeBaseName();
-    const QString userFolder = m_paths.userBackgrounds + "/" + slug;
-    const QString themeFolder = stateFolder(m_paths) + "/theme/backgrounds";
-    struct Copy { QString from, to; };
     QList<Copy> copies;
-    // What the renderer will show for each shape: the background, or the
-    // version that holds the shape's image.
     QHash<QString, QString> shows;
-    const QString mainShape = shapeOf.value(displays.first().name);
-    for (auto it = byShape.begin(); it != byShape.end(); ++it) {
-        const QString &path = it.value();
-        if (it.key() == mainShape || path == main)
-            continue;
-        if (slug.isEmpty())
-            return fail(tr("No Omarchy theme is in use, so there is nowhere to save versions. Nothing was changed."));
-        const QString existingUser = fileNamed(userFolder + "/" + it.key(), base);
-        const QString existingTheme = fileNamed(themeFolder + "/" + it.key(), base);
-        if (!existingUser.isEmpty() && sameContents(existingUser, path)) {
-            shows.insert(it.key(), canonical(existingUser));
-            continue;
-        }
-        if (!existingTheme.isEmpty() && sameContents(existingTheme, path)) {
-            shows.insert(it.key(), canonical(existingTheme));
-            continue;
-        }
-        if (!existingUser.isEmpty())
-            return fail(tr("%1 already has a %2 version of %3 (%4), and it is a different image. "
-                           "Stage that version or remove it first. Nothing was changed.")
-                            .arg(shapeOwner.value(it.key()), it.key(), shortName(main), existingUser));
-        copies.append({path, userFolder + "/" + it.key() + "/" + base + "." + QFileInfo(path).suffix()});
-        shows.insert(it.key(), copies.last().to);
-    }
+    if (!planVersions(plan, theme, plan.main, &copies, &shows, &error))
+        return fail(error);
 
     m_busy = true;
     emit busyChanged();
-    for (const Copy &copy : copies) {
-        if (!QDir().mkpath(QFileInfo(copy.to).absolutePath()) || !QFile::copy(copy.from, copy.to))
-            return fail(tr("Could not save %1 as %2. The background was not changed.").arg(copy.from, copy.to));
-    }
+    if (!copyAll(copies, &error))
+        return fail(error + " " + tr("The background was not changed."));
     for (auto it = shows.begin(); it != shows.end(); ++it)
         it.value() = canonical(it.value());
 
-    QString error;
     const auto &commands = m_options.commands;
+    // The theme first: switching themes picks a background of its own.
+    if (theme != current && !run(commands.setTheme, {theme}, &error, 120000))
+        return fail(error);
     if (renderer && (!run(commands.shell, {"-q", "background", "clearScreens"}, &error)
                      || !run(commands.shell, {"-q", "background", "rescanVersions"}, &error)))
         return fail(error);
-    if (!run(commands.setBackground, {main}, &error))
+    if (!run(commands.setBackground, {plan.main}, &error))
         return fail(error);
     // A replaced version keeps its path, so force a fresh decode.
-    if (renderer && !run(commands.shell, {"-q", "background", "setInstant", main}, &error))
+    if (renderer && !run(commands.shell, {"-q", "background", "setInstant", plan.main}, &error))
         return fail(error);
 
+    m_appliedTheme = theme != current ? theme : QString();
     if (!renderer) {
         m_busy = false;
         emit busyChanged();
-        emit applyFinished(true, tr("Applied %1.").arg(shortName(main)));
+        emit applyFinished(true, finishedMessage(tr("Applied %1.").arg(shortName(plan.main))));
         return;
     }
     m_expected.clear();
-    for (const Monitor &monitor : displays)
-        m_expected.insert(monitor.name, shows.value(shapeOf.value(monitor.name), main));
+    for (const Monitor &monitor : plan.displays)
+        m_expected.insert(monitor.name, shows.value(plan.shapeOf.value(monitor.name), plan.main));
     m_attempts = 0;
     m_verify.start();
+}
+
+QString DesktopBridge::finishedMessage(const QString &message) const {
+    return m_appliedTheme.isEmpty() ? message : tr("Switched to %1. %2").arg(m_appliedTheme, message);
 }
 
 // Waits until the renderer shows every display its image. A display that
@@ -299,7 +432,7 @@ void DesktopBridge::verify() {
     m_busy = false;
     emit busyChanged();
     if (wrong.isEmpty()) {
-        emit applyFinished(true, tr("Applied to %n display(s).", nullptr, int(m_expected.size())));
+        emit applyFinished(true, finishedMessage(tr("Applied to %n display(s).", nullptr, int(m_expected.size()))));
         return;
     }
     wrong.sort();
@@ -307,6 +440,6 @@ void DesktopBridge::verify() {
         QString ignored;
         run(m_options.commands.shell, {"-q", "background", "setScreen", name, m_expected.value(name)}, &ignored);
     }
-    emit applyFinished(true, tr("Applied. %1 kept showing a saved version, so its image is set for this session only.")
-                                 .arg(wrong.join(", ")));
+    emit applyFinished(true, finishedMessage(tr("Applied. %1 kept showing a saved version, so its image is set for this session only.")
+                                                 .arg(wrong.join(", "))));
 }

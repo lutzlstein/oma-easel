@@ -1243,14 +1243,17 @@ private slots:
                         "if [ \"$1\" = background ] && [ \"$2\" = shown ]; then\n"
                         "  base=$(readlink '" + link.toUtf8() + "')\n"
                         "  name=$(basename \"$base\"); name=${name%.*}\n"
-                        "  version=$(ls '" + paths.userBackgrounds.toUtf8() + "/nord/9x16/'\"$name\".* 2>/dev/null | head -1)\n"
+                        "  theme=$(cat '" + paths.currentThemeName.toUtf8() + "')\n"
+                        "  version=$(ls '" + paths.userBackgrounds.toUtf8() + "/'\"$theme\"/9x16/\"$name\".* 2>/dev/null | head -1)\n"
                         "  [ -n \"$version\" ] || version=$base\n"
                         "  printf 'DP-3\\t%s\\nDP-2\\t%s\\n' \"$base\" \"$version\"\n"
                         "fi\nexit 0\n");
         script("no-renderer", "echo \"$*\" >> '" + log.toUtf8() + "'\nexit 0\n");
 
         DesktopBridge::Options options;
-        options.commands = {"true", dir.filePath("bg-set"), dir.filePath("shell")};
+        script("theme-set", "echo \"theme $1\" >> '" + log.toUtf8() + "'\nprintf '%s\\n' \"$1\" > '"
+                                + paths.currentThemeName.toUtf8() + "'\n");
+        options.commands = {"true", dir.filePath("bg-set"), dir.filePath("theme-set"), dir.filePath("shell")};
         options.monitors = QList<Monitor>{{"DP-2", 1440, 2560}, {"DP-3", 3440, 1440}};
         options.verifyInterval = 10;
         auto assignments = [](const QString &main, const QString &side) {
@@ -1315,6 +1318,44 @@ private slots:
         QVERIFY(!done.last().at(0).toBool());
         QVERIFY(done.last().at(1).toString().contains("already has a 9x16 version"));
         QCOMPARE(QImage(version).pixelColor(0, 0), QColor(Qt::yellow));
+        // A set saved to another theme becomes that theme's background, with
+        // its version, and applying it switches to that theme first.
+        write(paths.stockThemes + "/jade-horse/colors.toml", "accent = \"#55aa77\"\n");
+        const QVariantMap saved = desktop.saveSet("jade-horse", "Mystic Japan", assignments(wide, tall));
+        QVERIFY2(saved.value("ok").toBool(), qPrintable(saved.value("message").toString()));
+        const QString jadeMain = paths.userBackgrounds + "/jade-horse/1-mystic-japan.png";
+        const QString jadeVersion = paths.userBackgrounds + "/jade-horse/9x16/1-mystic-japan.png";
+        QCOMPARE(QImage(jadeMain).size(), QSize(120, 50));
+        QCOMPARE(QImage(jadeVersion).size(), QSize(50, 90));
+        const QVariantMap set = saved.value("set").toMap();
+        QCOMPARE(set.value("theme").toString(), QString("jade-horse"));
+        QCOMPARE(set.value("displays").toMap().value("DP-2").toString(), QUrl::fromLocalFile(jadeVersion).toString());
+        QCOMPARE(desktop.collect().value("sets").toList().size(), 1);
+        // Saving it again under the same name replaces the record, not the files.
+        QVERIFY(desktop.saveSet("jade-horse", "Mystic Japan", QVariantList{
+            QVariantMap{{"name", "DP-3"}, {"path", jadeMain}}, QVariantMap{{"name", "DP-2"}, {"path", jadeVersion}}})
+                    .value("ok").toBool());
+        QCOMPARE(desktop.collect().value("sets").toList().size(), 1);
+        QCOMPARE(QDir(paths.userBackgrounds + "/jade-horse").entryList(QDir::Files).size(), 1);
+
+        QVERIFY(QFile::remove(log));
+        const QVariantMap displays = set.value("displays").toMap();
+        desktop.apply(QVariantList{QVariantMap{{"name", "DP-3"}, {"path", displays.value("DP-3")}},
+                                   QVariantMap{{"name", "DP-2"}, {"path", displays.value("DP-2")}}},
+                      "jade-horse");
+        QTRY_COMPARE(done.size(), 4);
+        QVERIFY2(done.last().at(0).toBool(), qPrintable(done.last().at(1).toString()));
+        QCOMPARE(done.last().at(1).toString(), QString("Switched to jade-horse. Applied to 2 display(s)."));
+        QCOMPARE(ThemeLibrary(paths).currentSlug(), QString("jade-horse"));
+        QCOMPARE(QFileInfo(link).symLinkTarget(), jadeMain);
+        QFile second(log);
+        QVERIFY(second.open(QIODevice::ReadOnly));
+        const QByteArray switched = second.readAll();
+        QVERIFY(switched.contains("theme jade-horse"));
+        QVERIFY(switched.indexOf("theme jade-horse") < switched.indexOf("set\n"));
+
+        // Themes that are not installed are refused.
+        QVERIFY(!desktop.saveSet("missing", "x", assignments(wide, tall)).value("ok").toBool());
     }
 
 private:
