@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QUrl>
 #include <QGuiApplication>
 #include <QImageReader>
 #include <QJsonArray>
@@ -723,7 +724,7 @@ QHash<QString, QString> Studio::keptCandidates() const {
 // candidates still on disk.
 void Studio::reloadHistory() {
     const QHash<QString, QString> kept = keptCandidates();
-    const QDir root(m_paths.cache + "/" + m_theme.slug);
+    const QDir root(m_paths.artwork + "/" + m_theme.slug);
     QVariantList history;
     QStringList batches = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
     std::reverse(batches.begin(), batches.end());
@@ -784,10 +785,15 @@ QString Studio::buildPrompt(const Target &target, bool recompose) const {
                                 recompose);
 }
 
-// How a batch was made. Each shape records its own prompt, and each
-// candidate which shape it is for, so keeping one later sizes it right.
+// How a batch was made: the generation's record. Each shape records its own
+// prompt, and each candidate which shape it is for, so keeping one later
+// sizes it right. The palette is copied in, so the record still says what
+// the theme looked like after the theme changes.
 QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shapes, int count, bool recompose) const {
     const QList<Target> made = shapes.isEmpty() ? QList<Target>{m_target} : shapes;
+    QJsonObject palette;
+    for (auto it = m_theme.colors.cbegin(); it != m_theme.colors.cend(); ++it)
+        palette.insert(it.key(), it.value());
     QJsonArray shapeList;
     QJsonObject byCandidate;
     int index = 0;
@@ -807,6 +813,9 @@ QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shape
             {"backend", backend},
             {"model", backend == "openai" ? m_settings.openaiModel() : backend == "gemini" ? m_settings.geminiModel() : QString()},
             {"theme", m_theme.slug},
+            {"themeName", m_theme.name},
+            {"palette", palette},
+            {"count", count},
             {"target", made.first().toJson()},
             {"createdAt", QDateTime::currentDateTime().toString(Qt::ISODate)}};
 }
@@ -833,13 +842,76 @@ void Studio::generate() {
     startBatch(enabledShapes(), false, {});
 }
 
+QString Studio::sceneOf(const QString &path) const {
+    const QString local = QUrl(path).isLocalFile() ? QUrl(path).toLocalFile() : path;
+    return Library::readBatch(QFileInfo(local).absolutePath()).value("scene").toString();
+}
+
+void Studio::generateFor(const QString &monitor, const QString &sourceImage, const QString &intent) {
+    const Target shape = monitor.isEmpty() ? m_target : shapeOfMonitor(monitor);
+    const QString source = QUrl(sourceImage).isLocalFile() ? QUrl(sourceImage).toLocalFile() : sourceImage;
+    if (source.isEmpty()) {
+        if (m_scene.trimmed().isEmpty()) {
+            setMessage(tr("Describe a scene first."));
+            return;
+        }
+        m_change.clear();
+        if (manual()) {
+            m_batch.clear();
+            m_manualPrompt = buildPrompt(shape);
+            m_manualSteps = Backends::manualSteps(m_theme.slug, m_references.size(), shape.portrait());
+            emit manualPromptChanged();
+            setMessage(tr("Copy the prompt into an image platform, then import the result."));
+            return;
+        }
+        startBatch({shape}, false, {});
+        return;
+    }
+    if (manual()) {
+        setMessage(tr("Remixes and companions need an image model. Choose one in Settings."));
+        return;
+    }
+    // The source leads the references; the scene field holds the direction.
+    const QString direction = m_scene.trimmed();
+    QString scene = sceneOf(source);
+    if (scene.isEmpty())
+        scene = tr("the scene in the attached image");
+    m_references.removeAll(source);
+    m_references.prepend(source);
+    emit referencesChanged();
+    static const QHash<QString, QString> intents{
+        {"extend", "extend the scene beyond its edges for the new frame"},
+        {"view", "show the same place from another viewpoint"},
+        {"complement", "make a companion piece that complements it rather than repeating it"}};
+    m_scene = scene;
+    if (intent == "recompose") {
+        m_change.clear();
+        if (!direction.isEmpty())
+            m_scene = scene + ". " + direction;
+        startBatch({shape}, true, source);
+    } else {
+        QStringList change;
+        if (intents.contains(intent))
+            change << intents.value(intent);
+        if (!direction.isEmpty())
+            change << direction;
+        m_change = change.join("; ");
+        startBatch({shape}, false, intents.contains(intent) ? source : QString(), source);
+    }
+    m_change.clear();
+}
+
 // One batch with `m_count` candidates for each shape. A companion batch
 // recomposes `companionOf` for the other shapes instead of making new scenes.
-void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf) {
+void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
+                        const QString &parent) {
     QString error;
     QJsonObject info = batchInfo(m_backend, shapes, m_count, recompose);
     if (!companionOf.isEmpty())
         info.insert("companionOf", companionOf);
+    // Lineage: the image this generation started from, if any.
+    if (!companionOf.isEmpty() || !parent.isEmpty())
+        info.insert("parent", parent.isEmpty() ? companionOf : parent);
     m_batch = m_store.createBatch(m_theme.slug, info, &error);
     if (m_batch.isEmpty()) {
         setMessage(error);
@@ -1055,7 +1127,7 @@ void Studio::vary(int index, const QString &change) {
     if (manual() || m_scene.trimmed().isEmpty() || busy())
         generate();
     else
-        startBatch({shape}, false, {});
+        startBatch({shape}, false, {}, m_candidates.at(index).path);
 }
 
 void Studio::companion(int index) {
@@ -1321,7 +1393,8 @@ void Studio::importFiles(const QStringList &files) {
         Library::recordShape(path, shape);
         m_candidates.append({path, "ready", {}, {}, shape});
     }
-    emit candidatesChanged();
+    // History first, so whoever reads the candidates finds their batch.
     reloadHistory();
+    emit candidatesChanged();
     setMessage(tr("Imported %n image(s).", "", imported.size()));
 }

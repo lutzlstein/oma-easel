@@ -25,6 +25,7 @@ Paths Paths::defaults() {
     paths.currentThemeName = state + "/omarchy/current/theme.name";
     paths.cache = xdg("XDG_CACHE_HOME", "/.cache") + "/oma-easel";
     paths.data = xdg("XDG_DATA_HOME", "/.local/share") + "/oma-easel";
+    paths.artwork = paths.data + "/artwork";
     paths.codexImages = codexHome + "/generated_images";
     paths.settings = config + "/oma-easel/settings.json";
     paths.status = qEnvironmentVariable("XDG_RUNTIME_DIR", QDir::tempPath()) + "/oma-easel/status.json";
@@ -73,6 +74,7 @@ Paths Paths::underRoot(const QString &root) {
     paths.currentThemeName = root + "/state/omarchy/current/theme.name";
     paths.cache = root + "/cache/oma-easel";
     paths.data = root + "/data/oma-easel";
+    paths.artwork = paths.data + "/artwork";
     paths.codexImages = root + "/codex/generated_images";
     paths.settings = root + "/config/oma-easel/settings.json";
     paths.status = root + "/run/oma-easel/status.json";

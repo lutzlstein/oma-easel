@@ -17,11 +17,12 @@ struct ExportOptions {
     QString extraFolder;
 };
 
-// Where candidates, masters, and exported backgrounds live. A batch is a
-// cache directory of candidate PNGs plus batch.json describing how they were
-// made; keeping a candidate copies it to a lossless master with a sidecar
-// and exports a WebP into the theme's user backgrounds, which joins
-// Omarchy's background cycle.
+// Where candidates, masters, and exported backgrounds live. A batch is one
+// generation: a folder in the artwork library of candidate PNGs plus
+// batch.json, the generation's record (prompt, references, lineage and a
+// snapshot of the theme). Candidates are kept for good; exporting one copies
+// it to a lossless master with a sidecar and writes a WebP into the theme's
+// user backgrounds, which joins Omarchy's background cycle.
 class Library {
 public:
     struct Kept {
@@ -41,7 +42,14 @@ public:
     static QJsonObject readBatch(const QString &batch);
     // Records which shape an imported candidate is for, by its own aspect.
     static void recordShape(const QString &candidate, const Target &target);
+    // Copies images into a batch as PNG candidates, recording where each came
+    // from and when. The originals are untouched.
     static QStringList importInto(const QString &batch, const QStringList &files, QString *error);
+    // Moves batches from the old candidate cache into the artwork library,
+    // once, and rewrites the paths recorded in Oma Easel's JSON to match.
+    // A batch that can't be moved is copied and its cache copy left alone.
+    // Returns how many batches came over.
+    static int migrateCache(const Paths &paths);
 
     // With `variantOf`, the candidate is saved as that background's version
     // for another screen shape: same name, in a folder named for the shape

@@ -18,6 +18,7 @@ Settings::Settings(const QString &file, QObject *parent) : QObject(parent), m_fi
     m_geminiModel = json.value("geminiModel").toString(defaultGeminiModel);
     m_exportFormat = json.value("exportFormat").toString("webp");
     m_exportQuality = std::clamp(json.value("exportQuality").toInt(85), 40, 100);
+    m_exportFolder = json.value("exportFolder").toString();
     m_extraFolders = json.value("extraExportFolders").toObject().toVariantMap();
     for (const QJsonValue &value : json.value("skippedShapes").toArray())
         m_skippedShapes << value.toString();
@@ -69,7 +70,7 @@ void Settings::setSkippedShapes(const QStringList &keys) {
 }
 
 QString Settings::extraExportFolder(const QString &themeSlug) const {
-    return m_extraFolders.value(themeSlug).toString();
+    return m_exportFolder.isEmpty() ? m_extraFolders.value(themeSlug).toString() : m_exportFolder;
 }
 
 void Settings::setBackend(const QString &backend) {
@@ -119,6 +120,16 @@ void Settings::setExtraExportFolder(const QString &themeSlug, const QString &fol
     save();
 }
 
+void Settings::setExportFolder(const QString &folder) {
+    const QString value = folder.trimmed();
+    const QString cleaned = value.isEmpty() ? QString()
+                            : QDir::cleanPath(value.startsWith("~/") ? QDir::homePath() + value.mid(1) : value);
+    if (cleaned == m_exportFolder)
+        return;
+    m_exportFolder = cleaned;
+    save();
+}
+
 void Settings::save() {
     QDir().mkpath(QFileInfo(m_file).absolutePath());
     QSaveFile output(m_file);
@@ -131,6 +142,7 @@ void Settings::save() {
                                {"geminiModel", m_geminiModel},
                                {"exportFormat", m_exportFormat},
                                {"exportQuality", m_exportQuality},
+                               {"exportFolder", m_exportFolder},
                                {"extraExportFolders", QJsonObject::fromVariantMap(m_extraFolders)},
                                {"skippedShapes", QJsonArray::fromStringList(m_skippedShapes)},
                                {"savedScreens", screens}};

@@ -5,10 +5,12 @@ import QtQuick.Window
 Timer {
     required property Window host
     required property bool busy
+    // Reduced motion: the glyphs hold one frame.
+    property bool still: false
     property double last: 0
     interval: 200
     repeat: true
-    running: busy && host.visible && host.visibility !== Window.Minimized
+    running: busy && !still && host.visible && host.visibility !== Window.Minimized
     onRunningChanged: if (running) last = Date.now()
     onTriggered: {
         const now = Date.now()

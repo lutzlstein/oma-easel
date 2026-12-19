@@ -16,6 +16,8 @@ class Settings : public QObject {
     Q_PROPERTY(QString geminiModel READ geminiModel WRITE setGeminiModel NOTIFY changed)
     Q_PROPERTY(QString exportFormat READ exportFormat WRITE setExportFormat NOTIFY changed)
     Q_PROPERTY(int exportQuality READ exportQuality WRITE setExportQuality NOTIFY changed)
+    // A second folder every exported background is copied to, for all themes.
+    Q_PROPERTY(QString exportFolder READ exportFolder WRITE setExportFolder NOTIFY changed)
 
 public:
     explicit Settings(const QString &file, QObject *parent = nullptr);
@@ -25,6 +27,8 @@ public:
     QString geminiModel() const { return m_geminiModel; }
     QString exportFormat() const { return m_exportFormat; } // "webp", "jpeg", or "png"
     int exportQuality() const { return m_exportQuality; }
+    QString exportFolder() const { return m_exportFolder; }
+    // The global folder, or else one set for this theme before it was global.
     Q_INVOKABLE QString extraExportFolder(const QString &themeSlug) const;
     // Screen shapes ("9x16") the user turned off in the generate bar.
     QStringList skippedShapes() const { return m_skippedShapes; }
@@ -42,6 +46,7 @@ public:
     void setGeminiModel(const QString &model);
     void setExportFormat(const QString &format);
     void setExportQuality(int quality);
+    void setExportFolder(const QString &folder);
     Q_INVOKABLE void setExtraExportFolder(const QString &themeSlug, const QString &folder);
 
     static constexpr const char *defaultOpenaiModel = "gpt-image-2";
@@ -59,6 +64,7 @@ private:
     QString m_geminiModel = defaultGeminiModel;
     QString m_exportFormat = "webp";
     int m_exportQuality = 85;
+    QString m_exportFolder;
     QVariantMap m_extraFolders;
     QStringList m_skippedShapes;
     QList<Monitor> m_savedScreens;
