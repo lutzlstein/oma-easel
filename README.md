@@ -4,7 +4,7 @@ Generates new background images for an installed [Omarchy](https://omarchy.org) 
 
 New backgrounds go into `~/.config/omarchy/backgrounds/<theme>/`, where Omarchy picks them up for that theme's background cycle. Themes themselves are never modified.
 
-![The Oma Easel dashboard in the Jade Horse theme, showing a 21:9 ultrawide and a rotated 9:16 monitor side by side, the background library below, and the Create panel on the right](docs/screenshot.webp)
+![The Oma Easel dashboard in the Jade Horse theme, showing a 21:9 ultrawide and a rotated 9:16 monitor side by side, the background library below, and the Create panel on the right](docs/dashboard.webp)
 
 Make candidates for each of your screens at once, keep the ones you like, and choose what every monitor shows. A 9:16 monitor gets its own composition of a scene, not a crop of the ultrawide one.
 
