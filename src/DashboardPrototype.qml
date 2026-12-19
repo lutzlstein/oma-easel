@@ -7,7 +7,7 @@ import QtQuick.Dialogs as Files
 ApplicationWindow {
     id: win
     visible: true
-    title: "Oma Easel · Dashboard prototype"
+    title: live ? "Dashboard" : "Oma Easel · Dashboard prototype"
     width: 1360
     height: 880
     minimumWidth: 360
@@ -43,7 +43,11 @@ ApplicationWindow {
     property var candidates: []
     property bool wipe: false
     property real zoom: 1
-    property bool integration: true
+    // Inside the app, `desktop` applies sets for real; bin/prototype runs
+    // this file alone, where Apply stays in the window.
+    readonly property bool live: typeof desktop !== "undefined"
+    property bool integration: live ? desktop.perScreen : true
+    property var applying: null
     readonly property var pics: dataSet.images.concat(imports)
     Files.FileDialog {
         id: picker
@@ -771,10 +775,19 @@ ApplicationWindow {
                         }
                         Btn {
                             id: applyButton
-                            text: "Apply"
+                            text: applying ? "Applying" : "Apply"
                             visible: view === 0
+                            enabled: !applying
                             primary: true
                             onClicked: {
+                                if (live) {
+                                    applying = staged.slice();
+                                    desktop.apply(screens.map((m, i) => ({
+                                        name: m.name,
+                                        path: pics[applying[i]]
+                                    })));
+                                    return;
+                                }
                                 if (!integration && screens.length > 1) {
                                     settings.open();
                                     return;
@@ -1289,6 +1302,15 @@ ApplicationWindow {
             id: notice
             anchors.centerIn: parent
             text: message
+        }
+    }
+    Connections {
+        target: live ? desktop : null
+        function onApplyFinished(ok, text) {
+            if (ok)
+                applied = applying;
+            applying = null;
+            notify(text);
         }
     }
     // Local review snapshots, only when explicitly requested.

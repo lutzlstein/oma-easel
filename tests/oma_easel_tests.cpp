@@ -19,6 +19,7 @@
 #include "keystore.h"
 #include "settings.h"
 #include "codexgenerator.h"
+#include "desktopbridge.h"
 #include "library.h"
 #include "promptbuilder.h"
 #include "screens.h"
@@ -1212,6 +1213,108 @@ private slots:
         QVERIFY(QFile::remove(toggle));
         QTRY_COMPARE(mainWindow->color().alphaF(), 1.0);
         QCOMPARE(backgrounds->color().alphaF(), 1.0);
+    }
+
+    void dashboardAppliesEachDisplaysImage()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        const QString current = QFileInfo(paths.currentThemeName).absolutePath();
+        const QString wide = paths.stockThemes + "/nord/backgrounds/1-lake.png";
+        const QString tall = paths.stockThemes + "/nord/backgrounds/2-forest.png";
+        QImage landscape(120, 50, QImage::Format_RGB32), portrait(50, 90, QImage::Format_RGB32);
+        landscape.fill(Qt::blue);
+        portrait.fill(Qt::yellow);
+        QDir().mkpath(QFileInfo(wide).absolutePath());
+        QVERIFY(landscape.save(wide));
+        QVERIFY(portrait.save(tall));
+
+        const QString log = dir.filePath("commands.log");
+        const QString link = current + "/background";
+        auto script = [&](const QString &name, const QByteArray &body) {
+            write(dir.filePath(name), "#!/bin/sh\n" + body);
+            QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        };
+        script("bg-set", "echo set >> '" + log.toUtf8() + "'\nln -sfn \"$1\" '" + link.toUtf8() + "'\n");
+        // The fake renderer shows a 9x16 version of the background on DP-2.
+        script("shell", "echo \"$*\" >> '" + log.toUtf8() + "'\n"
+                        "if [ \"$1\" = background ] && [ \"$2\" = shown ]; then\n"
+                        "  base=$(readlink '" + link.toUtf8() + "')\n"
+                        "  name=$(basename \"$base\"); name=${name%.*}\n"
+                        "  version=$(ls '" + paths.userBackgrounds.toUtf8() + "/nord/9x16/'\"$name\".* 2>/dev/null | head -1)\n"
+                        "  [ -n \"$version\" ] || version=$base\n"
+                        "  printf 'DP-3\\t%s\\nDP-2\\t%s\\n' \"$base\" \"$version\"\n"
+                        "fi\nexit 0\n");
+        script("no-renderer", "echo \"$*\" >> '" + log.toUtf8() + "'\nexit 0\n");
+
+        DesktopBridge::Options options;
+        options.commands = {"true", dir.filePath("bg-set"), dir.filePath("shell")};
+        options.monitors = QList<Monitor>{{"DP-2", 1440, 2560}, {"DP-3", 3440, 1440}};
+        options.verifyInterval = 10;
+        auto assignments = [](const QString &main, const QString &side) {
+            return QVariantList{QVariantMap{{"name", "DP-3"}, {"path", QUrl::fromLocalFile(main).toString()}},
+                                QVariantMap{{"name", "DP-2"}, {"path", side}}};
+        };
+        const QString version = paths.userBackgrounds + "/nord/9x16/1-lake.png";
+
+        // The dashboard reads the theme, its images and the displays, largest first.
+        DesktopBridge desktop(paths, options);
+        const QVariantMap data = desktop.collect();
+        QCOMPARE(data.value("images").toStringList().size(), 2);
+        QCOMPARE(data.value("displays").toList().first().toMap().value("name").toString(), QString("DP-3"));
+        QVERIFY(data.value("themes").toMap().contains("nord"));
+        QVERIFY(desktop.perScreen());
+
+        // Same-shape conflicts and a missing renderer change nothing.
+        options.monitors = QList<Monitor>{{"DP-2", 1440, 2560}, {"DP-3", 3440, 1440}, {"DP-1", 1440, 2560}};
+        DesktopBridge twins(paths, options);
+        QSignalSpy twinsDone(&twins, &DesktopBridge::applyFinished);
+        auto three = assignments(wide, tall);
+        three << QVariantMap{{"name", "DP-1"}, {"path", wide}};
+        twins.apply(three);
+        QCOMPARE(twinsDone.size(), 1);
+        QVERIFY(!twinsDone.first().at(0).toBool());
+        QVERIFY(twinsDone.first().at(1).toString().contains("same shape"));
+        options.monitors = QList<Monitor>{{"DP-2", 1440, 2560}, {"DP-3", 3440, 1440}};
+        options.commands.shell = dir.filePath("no-renderer");
+        DesktopBridge plain(paths, options);
+        QSignalSpy plainDone(&plain, &DesktopBridge::applyFinished);
+        plain.apply(assignments(wide, tall));
+        QVERIFY(plainDone.first().at(1).toString().contains("renderer"));
+        QVERIFY(!QFileInfo::exists(version));
+        QVERIFY(!QFileInfo::exists(link));
+
+        // The portrait image becomes a 9x16 version of the background.
+        QSignalSpy done(&desktop, &DesktopBridge::applyFinished);
+        desktop.apply(assignments(wide, tall));
+        QTRY_COMPARE(done.size(), 1);
+        QVERIFY2(done.first().at(0).toBool(), qPrintable(done.first().at(1).toString()));
+        QCOMPARE(done.first().at(1).toString(), QString("Applied to 2 display(s)."));
+        QCOMPARE(QFileInfo(link).symLinkTarget(), wide);
+        QCOMPARE(QImage(version).size(), QSize(50, 90));
+        QFile commands(log);
+        QVERIFY(commands.open(QIODevice::ReadOnly));
+        const QByteArray order = commands.readAll();
+        QVERIFY(order.indexOf("clearScreens") < order.indexOf("rescanVersions"));
+        QVERIFY(order.indexOf("rescanVersions") < order.indexOf("set\n"));
+        QVERIFY(order.indexOf("setInstant") > order.indexOf("set\n"));
+        QVERIFY(!order.contains("setScreen"));
+
+        // Applying the same set again reuses the version; a different portrait
+        // image is refused rather than replacing it.
+        desktop.apply(assignments(wide, tall));
+        QTRY_COMPARE(done.size(), 2);
+        QVERIFY(done.last().at(0).toBool());
+        const QString other = paths.stockThemes + "/nord/backgrounds/3-meadow.png";
+        portrait.fill(Qt::green);
+        QVERIFY(portrait.save(other));
+        desktop.apply(assignments(wide, other));
+        QTRY_COMPARE(done.size(), 3);
+        QVERIFY(!done.last().at(0).toBool());
+        QVERIFY(done.last().at(1).toString().contains("already has a 9x16 version"));
+        QCOMPARE(QImage(version).pixelColor(0, 0), QColor(Qt::yellow));
     }
 
 private:

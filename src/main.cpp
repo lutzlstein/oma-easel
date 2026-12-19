@@ -6,10 +6,14 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTimer>
 #include <QUrl>
 
 #include "cli.h"
+#include "desktopbridge.h"
 #include "paths.h"
 #include "studio.h"
 #include "theme.h"
@@ -22,7 +26,8 @@ int main(int argc, char *argv[]) {
 
     // Commands draw nothing, so they run without a display; QGuiApplication
     // is still needed because images are decoded with QImage.
-    const bool command = Cli::handles(arguments);
+    const bool dashboard = arguments.size() >= 2 && arguments.at(1) == "dashboard";
+    const bool command = !dashboard && Cli::handles(arguments);
     if (command)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
@@ -49,6 +54,23 @@ int main(int argc, char *argv[]) {
     // re-evaluated when the Omarchy language changes.
     Translator translator;
     app.installTranslator(&translator);
+
+    // The dashboard reads the desktop once and changes only backgrounds, so it
+    // runs without the studio and its status file.
+    if (dashboard) {
+        QQuickWindow::setDefaultAlphaBuffer(true);
+        DesktopBridge desktop(Paths::defaults());
+        QFile page(":/Dashboard.qml");
+        if (!page.open(QIODevice::ReadOnly))
+            return 1;
+        const QByteArray data = QJsonDocument(QJsonObject::fromVariantMap(desktop.collect())).toJson(QJsonDocument::Compact);
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", data), QUrl("qrc:/Dashboard.qml"));
+        if (engine.rootObjects().isEmpty())
+            return 1;
+        return app.exec();
+    }
 
     Theme theme;
     Studio studio(Paths::defaults());
