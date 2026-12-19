@@ -10,6 +10,9 @@
         <file alias="ui/OStepper.qml">ui/OStepper.qml</file>
         <file alias="ui/OText.qml">ui/OText.qml</file>
         <file alias="ui/Thumbnail.qml">ui/Thumbnail.qml</file>
+        <file>ui/SpinnerClock.qml</file>
+        <file>ui/GenerationSkeleton.qml</file>
+        <file>ui/GenerationSpinner.qml</file>
         <file alias="ui/AppLogo.qml">ui/AppLogo.qml</file>
         <file alias="ui/KeyCap.qml">ui/KeyCap.qml</file>
         <file alias="ui/KeyHint.qml">ui/KeyHint.qml</file>

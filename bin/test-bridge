@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../rust/bridge"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/../../build/rust}"
+export QMAKE=qmake6
+mkdir -p "$CARGO_TARGET_DIR"
+cargo build --locked --message-format=json-render-diagnostics > "$CARGO_TARGET_DIR/messages.json"
+# Use Cargo's reported directory for this build, never a stale hash from a glob.
+out=$(python3 - "$CARGO_TARGET_DIR/messages.json" <<'PY'
+import json, sys
+for msg in map(json.loads, open(sys.argv[1])):
+    if msg["reason"] == "build-script-executed" and "easel-bridge" in msg["package_id"]:
+        print(msg["out_dir"])
+        break
+else:
+    sys.exit("Bridge header directory missing")
+PY
+)
+c++ -ffile-prefix-map="$CARGO_TARGET_DIR"=. -std=c++17 -fPIC -I"$out/cxxqtbuild/include" main.cpp \
+    "$CARGO_TARGET_DIR/debug/libeasel_bridge.a" $(pkg-config --cflags --libs Qt6Qml) \
+    -o "$CARGO_TARGET_DIR/easel-bridge-check"
+"$CARGO_TARGET_DIR/easel-bridge-check"

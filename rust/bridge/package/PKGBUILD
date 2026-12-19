@@ -1,0 +1,26 @@
+# Local checkout only. This package never replaces the desktop application.
+pkgname=oma-easel-bridge-check
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Oma Easel CXX-Qt integration probe'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'gcc-libs')
+makedepends=('cargo' 'gcc' 'pkgconf' 'python')
+options=('!debug' '!lto')
+
+build() {
+  export CARGO_TARGET_DIR="$srcdir/target"
+  export CXXFLAGS="$CXXFLAGS -ffile-prefix-map=$srcdir=."
+  export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$srcdir=."
+  "$startdir/../../../bin/test-bridge"
+}
+
+check() {
+  "$srcdir/target/easel-bridge-check"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/easel-bridge-check" "$pkgdir/usr/bin/easel-bridge-check"
+  install -Dm644 "$startdir/../../../LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -53,7 +53,7 @@ Backgrounds made with Oma Easel for my Maine themes ([Autumn Sunrise](https://gi
 
 ### One scene, two screens
 
-For a 21:9 ultrawide beside a rotated 9:16 monitor, the companion feature painted Autumn Dark's “bauhaus” background again for the portrait screen: the same forms and light, recomposed rather than cropped. With the [plugin's renderer](https://github.com/lutzlstein/oma-easel-plugin), each monitor shows its own.
+For a 21:9 ultrawide beside a rotated 9:16 monitor, the companion feature painted Autumn Dark's “bauhaus” background again for the portrait screen: the same forms and light, recomposed rather than cropped. With the [plugin's renderer](plugin/README.md), each monitor shows its own.
 
 <table>
 <tr>
@@ -176,7 +176,7 @@ Any of the theme's backgrounds can have a companion too: hover it in the referen
 
 Omarchy's background cycle reads only the top folder, so versions never appear in it as backgrounds of their own.
 
-Omarchy's own background renderer shows one image on every screen. The [companion plugin](https://github.com/lutzlstein/oma-easel-plugin) includes a renderer that takes its place and shows each screen the version closest to its shape; [`contrib/`](contrib/README.md) has the same change as a patch to Omarchy's renderer. With it, previewing a version shows it on its own monitor beside the background it pairs with, and keeping it sets that background, so each screen shows its own shape of the pair. Without it, a version is previewed on every screen, and keeping it puts your current background back.
+Omarchy's own background renderer shows one image on every screen. The [companion plugin](plugin/README.md) includes a renderer that takes its place and shows each screen the version closest to its shape; [`contrib/`](contrib/README.md) has the same change as a patch to Omarchy's renderer. With it, previewing a version shows it on its own monitor beside the background it pairs with, and keeping it sets that background, so each screen shows its own shape of the pair. Without it, a version is previewed on every screen, and keeping it puts your current background back.
 
 ## Install
 
@@ -186,11 +186,9 @@ sudo pacman -U https://github.com/lutzlstein/oma-easel/releases/latest/download/
 
 That installs the latest release and pulls its dependencies from the Arch repos. An AUR package is planned.
 
-Recommended with more than one monitor: the [Oma Easel plugin](https://github.com/lutzlstein/oma-easel-plugin) adds a bar widget that opens Oma Easel and shows what's generating, and a background renderer that shows each monitor its own image.
+Recommended with more than one monitor: the [Oma Easel plugin](plugin/README.md) adds a bar widget that opens Oma Easel and shows what's generating, and a background renderer that shows each monitor its own image.
 
-```sh
-omarchy plugin add https://github.com/lutzlstein/oma-easel-plugin --enable
-```
+Follow the [plugin installation instructions](plugin/README.md#install) to use the version in this checkout or install from the standalone repository.
 
 While it's open, the app writes `$XDG_RUNTIME_DIR/oma-easel/status.json` (its pid, the theme, and how many images are generating) for the widget to read.
 
@@ -199,6 +197,7 @@ While it's open, the app writes `$XDG_RUNTIME_DIR/oma-easel/status.json` (its pi
 ```sh
 bin/build      # build/oma-easel
 bin/test       # Qt Test, offscreen
+plugin/tests/run  # plugin manifest and demo checks
 bin/install    # build the package locally and install it (asks for your password)
 ```
 

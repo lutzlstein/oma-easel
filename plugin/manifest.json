@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.lutzlstein.oma-easel",
+  "name": "Oma Easel",
+  "version": "0.3.0",
+  "author": "lutzlstein",
+  "license": "MIT",
+  "description": "Bar companion for the Oma Easel app, and a background renderer that shows each screen its own version of a background.",
+  "kinds": [
+    "bar-widget",
+    "service"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml",
+    "service": "Background.qml"
+  },
+  "barWidget": {
+    "displayName": "Oma Easel",
+    "description": "Opens Oma Easel and shows how many theme backgrounds are generating.",
+    "category": "Other",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {},
+    "schema": []
+  },
+  "omarchy": {
+    "clonedFrom": "omarchy.background"
+  }
+}

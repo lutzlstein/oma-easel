@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Run the isolated dashboard against read-only local data."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+root = Path(__file__).resolve().parents[1]
+home = Path.home()
+config = Path(os.getenv("XDG_CONFIG_HOME", home / ".config")) / "omarchy"
+current = Path(os.getenv("XDG_STATE_HOME", home / ".local/state")) / "omarchy/current"
+active = (current / "theme.name").read_text().strip() if (current / "theme.name").exists() else "Gallery"
+themes = {}
+images = {}
+
+
+def collect(folder, theme):
+    for path in sorted(folder.rglob("*")):
+        if path.suffix.lower() in (".webp", ".png", ".jpg", ".jpeg", ".avif") and path.is_file():
+            images.setdefault(path.resolve().as_uri(), theme)
+
+
+if (current / "background").is_file():
+    images[(current / "background").resolve().as_uri()] = active
+folders = [current / "theme"]
+for base in (config / "themes", Path("/usr/share/omarchy/themes")):
+    folders.extend(sorted(base.glob("*")))
+for folder in folders:
+    name = active if folder == current / "theme" else folder.name
+    try:
+        palette = tomllib.loads((folder / "colors.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        palette = {}
+    if name in themes:
+        continue
+    themes[name] = palette
+    collect(config / "backgrounds" / name, name)
+    collect(folder / "backgrounds", name)
+collect(root / "docs/gallery", "Gallery")
+themes.setdefault("Gallery", {})
+displays = []
+if shutil.which("hyprctl"):
+    try:
+        raw = subprocess.check_output(["hyprctl", "-j", "monitors"], stderr=subprocess.DEVNULL, timeout=2)
+        for m in json.loads(raw):
+            w, h = m["width"], m["height"]
+            if m["transform"] % 2:
+                w, h = h, w
+            displays.append(dict(name=m["name"], x=m["x"], y=m["y"], w=w/m["scale"], h=h/m["scale"]))
+    except (subprocess.SubprocessError, ValueError):
+        pass
+displays.sort(key=lambda m: -m["w"] * m["h"])
+data = dict(themes=themes, images=list(images), origins=list(images.values()), displays=displays,
+            font=(root / "src/assets/fonts/Bitcount.ttf").as_uri(),
+            original=(root / "src/assets/logo.png").as_uri())
+qml = (root / "src/DashboardPrototype.qml").read_text()
+with tempfile.TemporaryDirectory(prefix="easel-preview-") as folder:
+    page = Path(folder) / "Dashboard.qml"
+    for component in ("GenerationSpinner.qml", "SpinnerClock.qml", "GenerationSkeleton.qml"):
+        shutil.copy(root / "src/ui" / component, folder)
+    page.write_text(qml.replace("/*LOCAL_DATA*/ {}", json.dumps(data)))
+    runtime = shutil.which("qml6") or "/usr/lib/qt6/bin/qml"
+    sys.exit(subprocess.call([runtime, str(page), "--", *sys.argv[1:]]))

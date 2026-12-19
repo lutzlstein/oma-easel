@@ -1,0 +1,15 @@
+version = 1
+name = "Oma Easel"
+
+[setup]
+script = ""
+
+[[actions]]
+name = "Launch dashboard"
+icon = "run"
+command = "./bin/prototype"
+
+[[actions]]
+name = "Spinner demo"
+icon = "run"
+command = "./bin/spinner-demo"
