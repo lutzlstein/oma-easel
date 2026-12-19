@@ -1,4 +1,4 @@
-# <img src="src/assets/logo.png" alt="" height="48" align="top"> Oma Easel
+# <img src="docs/logo.svg" alt="" height="48" align="top"> Oma Easel
 
 Generates new background images for an installed [Omarchy](https://omarchy.org) theme, in the style of its existing backgrounds and colors, sized for your screens.
 
