@@ -324,7 +324,9 @@ ApplicationWindow {
         message = s;
         toast.restart();
     }
-    function toggle(a, i) {
+    // Not "toggle" or "toggled": inside a Button those are its own toggle()
+    // method and toggled() signal, and the list would come back undefined.
+    function listToggle(a, i) {
         return a.includes(i) ? a.filter(n => n !== i) : a.concat(i);
     }
     function choose(i) {
@@ -590,8 +592,8 @@ ApplicationWindow {
         ["Companion", "Ctrl+3", () => changeMode(2)],
         ["Stage selection", "Alt+Enter", () => assign(selected, target)],
         ["Next display", "Alt+D", () => nextDisplay()],
-        ["Toggle favorite", "Alt+F", () => favorites = toggle(favorites, selected)],
-        ["Toggle reference", "Alt+R", () => refs = toggle(refs, selected)],
+        ["Toggle favorite", "Alt+F", () => favorites = listToggle(favorites, selected)],
+        ["Toggle reference", "Alt+R", () => refs = listToggle(refs, selected)],
         ["Compare the latest batch", "Alt+C", () => showCompare()],
         ["Preview on the desktop", "Ctrl+P", () => previewStaged()],
         ["Revert preview", "Ctrl+R", () => revertPreview()],
@@ -722,11 +724,11 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Alt+F"
-        onActivated: favorites = toggle(favorites, selected)
+        onActivated: favorites = listToggle(favorites, selected)
     }
     Shortcut {
         sequence: "Alt+R"
-        onActivated: refs = toggle(refs, selected)
+        onActivated: refs = listToggle(refs, selected)
     }
     Shortcut {
         sequence: "F1"
@@ -900,7 +902,7 @@ ApplicationWindow {
                 active: favorites.includes(bar.art)
                 filled: favorites.includes(bar.art)
                 glyph: "M7 1l1.9 4 4.3.5-3.2 3 .9 4.4L7 10.7l-3.9 2.2.9-4.4L.8 5.5l4.3-.5z"
-                onClicked: favorites = toggle(favorites, bar.art)
+                onClicked: favorites = listToggle(favorites, bar.art)
             }
             Item {
                 Layout.fillWidth: true
@@ -1278,7 +1280,8 @@ ApplicationWindow {
                                 }
                                 Btn {
                                     text: refs.includes(selected) ? "Remove selected" : "+ Selected"
-                                    onClicked: refs = toggle(refs, selected)
+                                    objectName: "add-selected-reference"
+                                    onClicked: refs = listToggle(refs, selected)
                                 }
                             }
                             Flow {
@@ -1292,7 +1295,7 @@ ApplicationWindow {
                                         art: modelData
                                         MouseArea {
                                             anchors.fill: parent
-                                            onClicked: refs = toggle(refs, modelData)
+                                            onClicked: refs = listToggle(refs, modelData)
                                         }
                                     }
                                 }
@@ -1481,7 +1484,8 @@ ApplicationWindow {
                                 spacing: 4
                                 Btn {
                                     text: favorites.includes(selected) ? "★" : "☆"
-                                    onClicked: favorites = toggle(favorites, selected)
+                                    objectName: "details-star"
+                                    onClicked: favorites = listToggle(favorites, selected)
                                 }
                                 Txt {
                                     Layout.fillWidth: true
