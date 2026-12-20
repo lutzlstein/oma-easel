@@ -2286,7 +2286,7 @@ ApplicationWindow {
                             id: rowItem
                             readonly property var entry: modelData
                             width: gallery.width
-                            height: entry.header === "section" ? 26 : entry.header ? 32 : gallery.cellHeight
+                            height: entry.header === "section" ? 26 : entry.header === "theme" ? 40 : entry.header ? 32 : gallery.cellHeight
                             // On All, each theme's name and colors head its backgrounds.
                             RowLayout {
                                 visible: rowItem.entry.header === "theme"
@@ -2294,21 +2294,36 @@ ApplicationWindow {
                                 anchors.leftMargin: 3
                                 anchors.topMargin: 6
                                 spacing: 6
-                                Repeater {
-                                    model: rowItem.entry.header === "theme" ? ["background", "foreground", "accent", "color1", "color2", "color4"]
-                                        .map(k => (dataSet.themes[rowItem.entry.theme] || {})[k]).filter(c => c) : []
-                                    Rectangle {
-                                        width: 10
-                                        height: 10
-                                        color: modelData
-                                        border.color: line
-                                        border.width: 1
+                                // The theme's name in a box like the theme picker's,
+                                // its hues as a bar along the bottom edge.
+                                Rectangle {
+                                    readonly property var hues: dataSet.themes[rowItem.entry.theme] || {}
+                                    implicitWidth: themeTitle.implicitWidth + 20
+                                    implicitHeight: 28
+                                    color: panel
+                                    border.color: line
+                                    Txt {
+                                        id: themeTitle
+                                        x: 10
+                                        y: 3
+                                        text: (rowItem.entry.theme || "No theme").replace(/-/g, " ")
+                                        font.bold: true
+                                        color: rowItem.entry.theme === themeName ? highlight : ink
                                     }
-                                }
-                                Txt {
-                                    text: rowItem.entry.theme || "No theme"
-                                    font.bold: true
-                                    color: rowItem.entry.theme === themeName ? highlight : ink
+                                    Row {
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        height: 4
+                                        Repeater {
+                                            model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
+                                            Rectangle {
+                                                width: parent.width / 6
+                                                height: 4
+                                                color: parent.parent.hues[modelData] || parent.parent.hues["color" + (index + 1)] || line
+                                            }
+                                        }
+                                    }
                                 }
                                 Txt {
                                     text: rowItem.entry.count + (rowItem.entry.theme === themeName ? " · active" : "")
