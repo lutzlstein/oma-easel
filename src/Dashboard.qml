@@ -667,6 +667,86 @@ ApplicationWindow {
             color: b.down ? bg : b.primary || b.active ? highlight : b.hovered || b.visualFocus ? ink : subtle
         }
     }
+    component Tip: Btn {
+        property string tip: ""
+        implicitHeight: 28
+        ToolTip.visible: hovered && tip !== ""
+        ToolTip.text: tip
+        ToolTip.delay: 400
+    }
+    // Shortcuts that travel with an image on the stage: one bar under each
+    // display on Desktop, and under the image in Image view.
+    component ShortcutBar: Rectangle {
+        id: bar
+        property int art: -1
+        property int display: -1
+        readonly property bool narrow: width < 400
+        implicitHeight: 30
+        color: Qt.alpha(bg, .85)
+        border.color: line
+        function pick() {
+            if (display >= 0)
+                target = display;
+            choose(art);
+        }
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 1
+            anchors.rightMargin: 1
+            spacing: 0
+            Tip {
+                objectName: "image-details"
+                text: bar.narrow ? "ⓘ" : "ⓘ  Image Details"
+                tip: bar.narrow ? "Image Details" : ""
+                active: inspect && selected === bar.art
+                onClicked: {
+                    if (inspect && selected === bar.art) {
+                        inspect = false;
+                        return;
+                    }
+                    bar.pick();
+                    inspect = true;
+                    page = 1;
+                }
+            }
+            Item {
+                Layout.fillWidth: true
+            }
+            Tip {
+                visible: bar.display >= 0
+                text: bar.narrow ? "⤢" : "View"
+                tip: "Open in Image view"
+                onClicked: {
+                    bar.pick();
+                    view = 1;
+                }
+            }
+            Tip {
+                text: "Remix"
+                visible: !bar.narrow
+                tip: "Remix this image"
+                onClicked: {
+                    bar.pick();
+                    changeMode(1);
+                }
+            }
+            Tip {
+                text: bar.narrow ? "⧉" : "Companion"
+                visible: screens.length > 1
+                tip: "Make a companion for another display"
+                onClicked: {
+                    bar.pick();
+                    changeMode(2);
+                }
+            }
+            Tip {
+                text: favorites.includes(bar.art) ? "★" : "☆"
+                tip: favorites.includes(bar.art) ? "Remove from favorites" : "Add to favorites"
+                active: favorites.includes(bar.art)
+                onClicked: favorites = toggle(favorites, bar.art)
+            }
+        }
+    }
     component Pick: ComboBox {
         id: pick
         implicitHeight: 32
@@ -880,15 +960,6 @@ ApplicationWindow {
                         Item {
                             Layout.fillWidth: true
                         }
-                        Btn {
-                            visible: work.width > 500
-                            text: "Details"
-                            active: inspect
-                            onClicked: {
-                                inspect = !inspect;
-                                page = 1;
-                            }
-                        }
                     }
                     Rectangle {
                         visible: previewing
@@ -928,9 +999,9 @@ ApplicationWindow {
                         Item {
                             visible: view === 0
                             anchors.centerIn: parent
-                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56) / spanH))
+                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56 - 38) / spanH))
                             width: spanW * factor
-                            height: spanH * factor
+                            height: spanH * factor + 38
                             Repeater {
                                 model: screens
                                 Rectangle {
@@ -974,15 +1045,33 @@ ApplicationWindow {
                                             text: modelData.name
                                         }
                                     }
+                                    ShortcutBar {
+                                        anchors.top: parent.bottom
+                                        anchors.topMargin: 6
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        art: staged[index]
+                                        display: index
+                                    }
                                 }
                             }
                         }
                         Art {
+                            id: single
                             visible: view === 1
                             anchors.fill: parent
                             anchors.margins: 12
+                            anchors.bottomMargin: 12 + 38
                             art: selected
                             fillMode: Image.PreserveAspectFit
+                        }
+                        ShortcutBar {
+                            visible: view === 1
+                            // Under the picture itself, as wide as it's drawn.
+                            x: single.x + (single.width - single.paintedWidth) / 2
+                            y: single.y + (single.height + single.paintedHeight) / 2 + 6
+                            width: Math.max(220, single.paintedWidth)
+                            art: selected
                         }
                         Item {
                             id: split
