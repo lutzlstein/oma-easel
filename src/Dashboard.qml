@@ -299,6 +299,18 @@ ApplicationWindow {
         const batch = studio.history.find(b => b.candidates.some(c => c.path === path));
         return batch && batch.backend === "manual" ? "imported" : "generated";
     }
+    // What made an image, for Details: the image maker and its model, or
+    // "" when it didn't come from a batch here.
+    function madeWith(art) {
+        if (!making || art < 0 || !pics[art])
+            return "";
+        const path = localPath(pics[art]);
+        const batch = studio.history.find(b => b.candidates.some(c => c.path === path || c.keptAs === path));
+        if (!batch || batch.backend === "manual")
+            return "";
+        const maker = ({codex: "Codex", openai: "OpenAI API", gemini: "Gemini API"})[batch.backend] || batch.backend;
+        return batch.model ? maker + " · " + batch.model : maker;
+    }
     // Everything the studio has for the theme joins the library.
     function refreshHistory() {
         if (!making)
@@ -1402,6 +1414,11 @@ ApplicationWindow {
                                 text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
                                 color: subtle
                             }
+                            Txt {
+                                visible: inspect && madeWith(selected) !== ""
+                                text: "Made with " + madeWith(selected)
+                                color: subtle
+                            }
                             Pick {
                                 id: relations
                                 visible: mode === 2 && !inspect
@@ -1626,7 +1643,8 @@ ApplicationWindow {
                             onClicked: trashSelected()
                         }
                         Btn {
-                            text: inspect ? "Back" : "Info"
+                            text: "Details"
+                            active: inspect
                             onClicked: inspect = !inspect
                         }
                     }

@@ -745,6 +745,7 @@ void Studio::reloadHistory() {
                                    {"scene", info.value("scene").toString()},
                                    {"change", info.value("change").toString()},
                                    {"backend", info.value("backend").toString()},
+                                   {"model", info.value("model").toString()},
                                    {"createdAt", info.value("createdAt").toString()},
                                    {"candidates", images}});
     }
