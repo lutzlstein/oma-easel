@@ -55,8 +55,7 @@ if shutil.which("hyprctl"):
         pass
 displays.sort(key=lambda m: -m["w"] * m["h"])
 data = dict(themes=themes, images=list(images), origins=list(images.values()), displays=displays,
-            font=(root / "src/assets/fonts/Bitcount.ttf").as_uri(),
-            original=(root / "src/assets/logo.png").as_uri())
+            font=(root / "src/assets/fonts/Bitcount.ttf").as_uri())
 qml = (root / "src/Dashboard.qml").read_text()
 with tempfile.TemporaryDirectory(prefix="easel-preview-") as folder:
     page = Path(folder) / "Dashboard.qml"

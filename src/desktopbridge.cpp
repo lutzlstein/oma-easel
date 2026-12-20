@@ -176,8 +176,7 @@ QVariantMap DesktopBridge::collect() const {
             {"scenes", scenes},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},
-            {"font", "qrc:/assets/fonts/Bitcount.ttf"},
-            {"original", "qrc:/assets/logo.png"}};
+            {"font", "qrc:/assets/fonts/Bitcount.ttf"}};
 }
 
 // GNOME's switch, which GTK and Omarchy's own apps follow, or

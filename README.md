@@ -1,4 +1,4 @@
-# <img src="docs/logo.svg" alt="" height="48" align="top"> Oma Easel
+# <picture><source media="(prefers-color-scheme: light)" srcset="docs/logo-light.svg"><img src="docs/logo.svg" alt="" height="48" align="top"></picture> Oma Easel
 
 Generates new background images for an installed [Omarchy](https://omarchy.org) theme, in the style of its existing backgrounds and colors, sized for your screens.
 

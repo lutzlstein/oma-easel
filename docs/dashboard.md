@@ -73,6 +73,6 @@ Review Phase 01 before moving any of this behavior into production. Real Apply a
 
 **Refinement** keeps only work that needs everything in place: the resizable gallery with bulk actions, comparison polish at all widths, a screen reader pass, and recovery testing (crash mid-preview, mid-queue, display unplugged during Apply).
 
-Click the terminal beside the Bitcount wordmark to cycle through the full-color VT100 glyph (default), original logo and theme-colored glyph. The shipping icon remains unchanged.
+Click the terminal beside the Bitcount wordmark to switch between the full-color glyph (default) and a theme-colored one. On light themes the full-color glyph uses darker browns and deeper screen colors. The launcher icon (`pkgbuild/oma-easel.svg`) is the same glyph on a dark tile; `bin/logo` redraws it and the README logos from the `rows` and hues in `src/Dashboard.qml`.
 
 Press F1 for shortcuts. Ctrl+1/2/3 switches modes, Ctrl+L focuses the scene and Ctrl+Enter queues samples. Use Alt+Left/Right to browse, Alt+D to target the next display and Alt+Enter to stage. Alt+F toggles a favorite and Alt+R toggles a reference.
