@@ -1372,6 +1372,27 @@ private slots:
             QVERIFY(QMetaObject::invokeMethod(button, "click"));
             QTRY_COMPARE(window->property(list).toList(), QVariantList{});
         }
+
+        // Tab leaves the scene box, and keeps going to the Images buttons.
+        {
+            QQuickItem *sceneField = findItem(quick->contentItem(), "sceneField");
+            QVERIFY(sceneField);
+            sceneField->forceActiveFocus();
+            QTRY_VERIFY(sceneField->hasActiveFocus());
+            QTest::keyClick(quick, Qt::Key_Tab);
+            QVERIFY(!sceneField->hasActiveFocus());
+            QCOMPARE(sceneField->property("text").toString(), QString());
+            QTest::keyClick(quick, Qt::Key_Backtab, Qt::ShiftModifier);
+            QVERIFY(sceneField->hasActiveFocus());
+            QQuickItem *two = findItem(quick->contentItem(), "count-2");
+            QVERIFY(two);
+            for (int presses = 0; presses < 20 && !two->hasActiveFocus(); ++presses)
+                QTest::keyClick(quick, Qt::Key_Tab);
+            QVERIFY(two->hasActiveFocus());
+            QTest::keyClick(quick, Qt::Key_Space);
+            QTRY_COMPARE(window->property("count").toInt(), 2);
+            window->setProperty("count", 1);
+        }
         window->setProperty("filter", 0);
         // Even from the Image view: dragging brings the displays back.
         window->setProperty("view", 1);

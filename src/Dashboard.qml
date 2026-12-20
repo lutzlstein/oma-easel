@@ -1268,6 +1268,16 @@ ApplicationWindow {
                                 wrapMode: TextEdit.Wrap
                                 padding: 12
                                 placeholderText: mode === 0 ? "Describe a scene…" : "Optional changes…"
+                                // Tab moves on to the controls below instead of typing
+                                // a tab; Shift+Tab goes back.
+                                Keys.onTabPressed: event => {
+                                    nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason);
+                                    event.accepted = true;
+                                }
+                                Keys.onBacktabPressed: event => {
+                                    nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason);
+                                    event.accepted = true;
+                                }
                                 background: Rectangle {
                                     color: panel
                                     border.color: scene.activeFocus ? highlight : line
@@ -1395,6 +1405,7 @@ ApplicationWindow {
                                 Repeater {
                                     model: 4
                                     Btn {
+                                        objectName: "count-" + (index + 1)
                                         text: index + 1
                                         active: count === index + 1
                                         onClicked: count = index + 1
