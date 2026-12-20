@@ -411,9 +411,21 @@ ApplicationWindow {
         if (previewing)
             desktop.revert();
     }
+    // Whether the staged images are one of this theme's saved sets.
+    function stagedSaved() {
+        return sets.some(s => s.theme === themeName && s.items.length === staged.length && s.items.every((item, i) => item === staged[i]));
+    }
+    // Set by Apply when the staged images aren't saved yet: the save dialog
+    // opens first, and Apply goes on once the set is saved.
+    property bool applyAfterSave: false
     function applyStaged() {
         if (applying)
             return;
+        if (live && !stagedSaved()) {
+            applyAfterSave = true;
+            save.open();
+            return;
+        }
         if (live) {
             applying = staged.slice();
             desktop.apply(assignments(applying), themeName);
@@ -1835,7 +1847,8 @@ ApplicationWindow {
     Dialog {
         id: save
         anchors.centerIn: parent
-        title: "Save desktop set"
+        title: applyAfterSave ? "Save this set before applying" : "Save desktop set"
+        onRejected: applyAfterSave = false
         modal: true
         standardButtons: Dialog.Save | Dialog.Cancel
         Column {
@@ -1862,6 +1875,7 @@ ApplicationWindow {
             }
             const result = desktop.saveSet(themeName, setName.text, assignments(staged));
             if (!result.ok) {
+                applyAfterSave = false;
                 notify(result.message);
                 return;
             }
@@ -1873,6 +1887,11 @@ ApplicationWindow {
             if (set)
                 staged = set.items.slice();
             notify(result.message);
+            if (applyAfterSave) {
+                applyAfterSave = false;
+                if (set)
+                    applyStaged();
+            }
         }
     }
     Dialog {
@@ -2036,6 +2055,12 @@ ApplicationWindow {
         }
         function onPreviewFinished(ok, text) {
             notify(text);
+        }
+        function onPerScreenChanged() {
+            if (making)
+                studio.refreshMonitors();
+            if (desktop.rendererMessage)
+                notify(desktop.rendererMessage);
         }
     }
     Connections {

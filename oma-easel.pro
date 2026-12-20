@@ -21,7 +21,8 @@ HEADERS += \
     src/studio.h \
     src/translator.h \
     src/cli.h \
-    src/desktopbridge.h
+    src/desktopbridge.h \
+    src/rendererplugin.h
 
 SOURCES += \
     src/main.cpp \
@@ -40,6 +41,7 @@ SOURCES += \
     src/studio.cpp \
     src/translator.cpp \
     src/cli.cpp \
-    src/desktopbridge.cpp
+    src/desktopbridge.cpp \
+    src/rendererplugin.cpp
 
 RESOURCES += src/resources.qrc

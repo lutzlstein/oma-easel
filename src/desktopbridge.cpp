@@ -11,10 +11,12 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
+#include <QThread>
 #include <QUrl>
 #include <algorithm>
 
 #include "library.h"
+#include "rendererplugin.h"
 #include "settings.h"
 #include "themelibrary.h"
 
@@ -217,6 +219,34 @@ QHash<QString, QString> DesktopBridge::shown() const {
 
 bool DesktopBridge::perScreen() const {
     return !shown().isEmpty();
+}
+
+void DesktopBridge::startRenderer() {
+    auto *thread = QThread::create([this] {
+        const RendererPlugin::Result result = RendererPlugin::ensure();
+        QMetaObject::invokeMethod(this, [this, result] {
+            m_rendererMessage = result.message;
+            if (!result.ready) {
+                emit perScreenChanged();
+                return;
+            }
+            // The shell takes a moment to load a plugin it has just been
+            // told about; ask until the renderer answers.
+            m_rendererChecks = 0;
+            auto check = [this](auto &&self) -> void {
+                if (perScreen() || ++m_rendererChecks > 20) {
+                    if (!perScreen())
+                        m_rendererMessage = tr("The background renderer is enabled but did not answer.");
+                    emit perScreenChanged();
+                    return;
+                }
+                QTimer::singleShot(500, this, [this, self] { self(self); });
+            };
+            check(check);
+        });
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 bool DesktopBridge::run(const QString &command, const QStringList &arguments, QString *error, int timeout) const {
