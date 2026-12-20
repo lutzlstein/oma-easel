@@ -770,7 +770,7 @@ ApplicationWindow {
             Tip {
                 visible: !bar.narrow
                 text: "Remix"
-                glyph: "M1 4h3l6 6h3 M1 10h3l6-6h3 M11 2l2 2-2 2 M11 8l2 2-2 2"
+                glyph: "M1 3h3l6 8h3 M1 11h3l6-8h3 M11 1l2 2-2 2 M11 9l2 2-2 2"
                 onClicked: {
                     bar.pick();
                     changeMode(1);
@@ -780,7 +780,7 @@ ApplicationWindow {
                 visible: !bar.narrow && screens.length > 1
                 text: "Companion"
                 // A wide screen beside a tall one.
-                glyph: "M1 4h7v6H1z M10 2h3v10h-3z"
+                glyph: "M1 3.5h7v7H1z M10 1h3v12h-3z"
                 onClicked: {
                     bar.pick();
                     changeMode(2);
@@ -791,7 +791,7 @@ ApplicationWindow {
                 showLabel: !bar.narrow
                 active: favorites.includes(bar.art)
                 filled: favorites.includes(bar.art)
-                glyph: "M7 1l1.8 3.8 4.2.5-3.1 2.9.8 4.1L7 10.3 3.3 12.3l.8-4.1L1 5.3l4.2-.5z"
+                glyph: "M7 1l1.9 4 4.3.5-3.2 3 .9 4.4L7 10.7l-3.9 2.2.9-4.4L.8 5.5l4.3-.5z"
                 onClicked: favorites = toggle(favorites, bar.art)
             }
             Item {
