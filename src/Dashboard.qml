@@ -281,8 +281,12 @@ ApplicationWindow {
     // play (the batch on screen, staged, on the desktop or a reference).
     // Orphans bloat the library, so they sit in a row of their own that
     // suggests deleting them.
+    // A library candidate (generated or imported) nobody saved to a theme.
+    function draft(i) {
+        return (kind(i) === "generated" || kind(i) === "imported") && !chosen[pics[i]];
+    }
     function orphaned(i) {
-        return kind(i) === "generated" && !chosen[pics[i]] && !results.includes(i) && !staged.includes(i) && !applied.includes(i) && !refs.includes(i);
+        return draft(i) && !results.includes(i) && !staged.includes(i) && !applied.includes(i) && !refs.includes(i);
     }
     // When this session and the last one started, to say how old what
     // Oma Easel made is.
@@ -317,27 +321,31 @@ ApplicationWindow {
         if (filter === 3)
             return [];
         const byTheme = filter === 0;
+        // A saved candidate is shown by its export in the theme, except on
+        // Generated and Imports, which are about the candidates.
+        const candidatesTab = filter === 4 || filter === 5;
         let names = byTheme ? [...new Set(matching.map(i => origin(i) || ""))] : [""];
         names.sort((a, b) => (b === themeName) - (a === themeName) || a.localeCompare(b));
         return names.map(name => {
-            const mine = byTheme ? matching.filter(i => (origin(i) || "") === name) : matching;
-            const made = mine.filter(i => byEasel(i));
+            const mine = (byTheme ? matching.filter(i => (origin(i) || "") === name) : matching)
+                .filter(i => candidatesTab || draft(i) || !(kind(i) === "generated" || kind(i) === "imported"));
+            const drafts = mine.filter(i => draft(i));
             let sections = [
                 {kind: "shipped", title: "Original", items: mine.filter(i => kind(i) === "shipped"), orphans: []},
-                {kind: "added", title: "Added", items: mine.filter(i => kind(i) !== "shipped" && !byEasel(i)), orphans: []}
+                {kind: "saved", title: "Saved", items: mine.filter(i => kind(i) !== "shipped" && !draft(i)), orphans: []}
             ];
             let buckets = {};
-            for (const i of made) {
+            for (const i of drafts) {
                 const when = age(i);
-                const bucket = buckets[when.label] || (buckets[when.label] = {kind: "easel", title: when.label, rank: when.rank, items: [], orphans: []});
+                const bucket = buckets[when.label] || (buckets[when.label] = {kind: "draft", title: when.label, rank: when.rank, items: [], orphans: []});
                 (orphaned(i) ? bucket.orphans : bucket.items).push(i);
             }
-            const easel = Object.values(buckets).sort((a, b) => a.rank - b.rank);
-            sections = sections.filter(sec => sec.items.length).concat(easel);
+            const byAge = Object.values(buckets).sort((a, b) => a.rank - b.rank);
+            sections = sections.filter(sec => sec.items.length).concat(byAge);
             return {
                 theme: name,
                 count: mine.length,
-                easel: made.length,
+                drafts: drafts.length,
                 sections: sections
             };
         });
@@ -376,8 +384,8 @@ ApplicationWindow {
                 rows.push({header: "theme", theme: g.theme, count: g.count});
             let easelShown = false;
             for (const sec of g.sections) {
-                if (sec.kind === "easel" && !easelShown) {
-                    rows.push({header: "easel", count: g.easel});
+                if (sec.kind === "draft" && !easelShown) {
+                    rows.push({header: "drafts", count: g.drafts});
                     easelShown = true;
                 }
                 rows.push({header: "section", kind: sec.kind, title: sec.title, count: sec.items.length + sec.orphans.length, orphans: sec.orphans});
@@ -390,14 +398,12 @@ ApplicationWindow {
     function rowHeight(row) {
         return row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : row.header ? 32 : 94;
     }
-    // Wide libraries lay out in columns: a theme to a column on All, else
-    // Original, Added and Oma Easel side by side. Each column takes at least
-    // four thumbnails, and goes to whichever column is shortest.
+    // On All, wide libraries lay out in columns, a theme to a column, each
+    // to whichever column is shortest; a column takes at least four
+    // thumbnails.
     readonly property real blockGap: 22
     // Blocks to lay out: lists of groups that stay together.
-    readonly property var blocks: filter === 3 ? [] : filter === 0 ? groups.map(g => [g])
-        : groups.length ? ["shipped", "added", "easel"].map(k => [Object.assign({}, groups[0], {
-            sections: groups[0].sections.filter(sec => sec.kind === k)})]).filter(b => b[0].sections.length) : []
+    readonly property var blocks: filter === 0 ? groups.map(g => [g]) : []
     readonly property int blockCount: Math.min(blocks.length, Math.max(1, Math.floor((gallery.width + blockGap) / (4 * 146 + blockGap))))
     readonly property real blockWidth: (gallery.width - blockGap * (blockCount - 1)) / Math.max(1, blockCount)
     readonly property int blockCells: Math.max(1, Math.floor((blockWidth - 4) / 146))
@@ -1350,39 +1356,36 @@ ApplicationWindow {
                 Layout.fillWidth: true
             }
         }
-        // What Oma Easel made heads its sections.
+        // Drafts head their sections by age.
         RowLayout {
-            visible: rowItem.entry.header === "easel"
+            visible: rowItem.entry.header === "drafts"
             anchors.fill: parent
             anchors.leftMargin: 3
             anchors.topMargin: 6
             spacing: 6
-            Badge {
-                size: 16
-            }
             Txt {
-                text: "Oma Easel"
+                text: "Drafts"
                 font.bold: true
             }
             Txt {
                 Layout.fillWidth: true
-                text: (rowItem.entry.count || 0) + ""
+                text: (rowItem.entry.count || 0) + " · candidates not saved to a theme, by age"
                 color: subtle
             }
         }
-        // A section: Original, Added, or how long ago Oma Easel
-        // made it. Its orphans are suggested for deletion.
+        // A section: Original, Saved, or how long ago a draft was made.
+        // Its orphans are suggested for deletion.
         RowLayout {
             objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
             visible: rowItem.entry.header === "section"
             anchors.fill: parent
-            anchors.leftMargin: rowItem.entry.kind === "easel" ? 25 : 3
+            anchors.leftMargin: rowItem.entry.kind === "draft" ? 14 : 3
             anchors.topMargin: 4
             spacing: 6
             Txt {
                 text: rowItem.entry.title || ""
-                font.bold: rowItem.entry.kind !== "easel"
-                color: rowItem.entry.kind === "easel" ? ink : subtle
+                font.bold: rowItem.entry.kind !== "draft"
+                color: rowItem.entry.kind === "draft" ? ink : subtle
             }
             Txt {
                 text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : "")
