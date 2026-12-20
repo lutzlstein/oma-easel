@@ -114,6 +114,43 @@ ApplicationWindow {
     // A renamed file's new URL, by index; indices never change.
     property var moved: ({})
     readonly property var pics: dataSet.images.concat(imports, added).map((u, i) => moved[i] || u)
+    // Reference art from anywhere on disk; it joins this session's imports
+    // so it can be shown and used, without being copied into the library.
+    Files.FileDialog {
+        id: referencePicker
+        title: "Add reference art"
+        fileMode: Files.FileDialog.OpenFiles
+        nameFilters: ["Images (*.webp *.jpg *.jpeg *.png *.avif *.bmp)"]
+        onAccepted: addReferenceFiles(selectedFiles)
+    }
+    function addReference(art) {
+        if (art >= 0 && !refs.includes(art))
+            refs = refs.concat(art);
+    }
+    function addReferenceFiles(urls) {
+        let added = 0;
+        for (const u of urls) {
+            const url = u.toString();
+            if (!/\.(webp|jpe?g|png|avif|bmp)$/i.test(url))
+                continue;
+            if (!pics.includes(url))
+                imports = imports.concat(url);
+            addReference(pics.indexOf(url));
+            added++;
+        }
+        if (!added)
+            notify("Only images can be references");
+    }
+    // Whether a point in the window is over the reference drop zone, for
+    // drags from the library that end there.
+    function overReferences(x, y) {
+        if (!referenceZone.visible || !controls.visible || (compact && page !== 1))
+            return false;
+        const p = referenceZone.mapFromItem(win.contentItem, x, y);
+        const inView = controls.mapFromItem(win.contentItem, x, y);
+        return p.x >= 0 && p.y >= 0 && p.x <= referenceZone.width && p.y <= referenceZone.height
+            && inView.y >= 0 && inView.y <= controls.height;
+    }
     Files.FileDialog {
         id: picker
         fileMode: making ? Files.FileDialog.OpenFiles : Files.FileDialog.OpenFile
@@ -1259,30 +1296,45 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                                // Takes art dragged from the Background Library or
+                                // from the file manager; a click picks files.
                                 Rectangle {
+                                    id: referenceZone
                                     width: refs.length ? 64 : parent.width
                                     height: 48
-                                    color: panel
-                                    border.color: line
+                                    color: referenceDrop.containsDrag ? Qt.alpha(highlight, .15) : panel
+                                    border.color: referenceDrop.containsDrag || referenceHover.containsMouse ? highlight : line
                                     Txt {
                                         anchors.centerIn: parent
-                                        text: refs.length ? "+" : "Drop artwork here"
-                                        color: subtle
+                                        text: refs.length ? "+" : "Add reference art"
+                                        color: referenceDrop.containsDrag ? ink : subtle
                                     }
                                     DropArea {
+                                        id: referenceDrop
+                                        objectName: "reference-drop"
                                         anchors.fill: parent
+                                        onEntered: d => {
+                                            if (d.hasUrls)
+                                                d.accept(Qt.CopyAction);
+                                        }
                                         onDropped: d => {
-                                            if (!refs.includes(d.source.art))
-                                                refs = refs.concat(d.source.art);
+                                            if (d.hasUrls) {
+                                                addReferenceFiles(d.urls);
+                                                d.accept(Qt.CopyAction);
+                                            } else if (d.source && d.source.art !== undefined) {
+                                                addReference(d.source.art);
+                                            }
                                         }
                                     }
                                     MouseArea {
+                                        id: referenceHover
                                         anchors.fill: parent
-                                        onClicked: {
-                                            page = 2;
-                                            expanded = true;
-                                            filter = 0;
-                                        }
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        ToolTip.visible: containsMouse
+                                        ToolTip.delay: 600
+                                        ToolTip.text: "Drag art here from the Background Library or your file manager, or click to pick files"
+                                        onClicked: referencePicker.open()
                                     }
                                 }
                             }
@@ -2096,9 +2148,16 @@ ApplicationWindow {
                                             ghost.y = p.y - ghost.height / 2;
                                             ghost.Drag.active = true;
                                         }
-                                        onReleased: {
-                                            if (ghost.Drag.active)
+                                        onReleased: mouse => {
+                                            // The references take a drop by where it lands, so
+                                            // it can't miss on the way through the controls.
+                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                            if (ghost.Drag.active && overReferences(p.x, p.y)) {
+                                                ghost.Drag.cancel();
+                                                addReference(imageIndex);
+                                            } else if (ghost.Drag.active) {
                                                 ghost.Drag.drop();
+                                            }
                                             ghost.Drag.active = false;
                                         }
                                         onCanceled: {
