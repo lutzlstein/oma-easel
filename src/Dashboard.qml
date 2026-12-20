@@ -55,7 +55,8 @@ ApplicationWindow {
     readonly property bool still: !!dataSet.reduceMotion
     property var applying: null
     // Images found or made during this session, the theme each belongs to
-    // and what it is ("theme", "generated" or "imported"). Indices into
+    // and what it is ("shipped" with the theme, "theme" for one added to it
+    // later, "generated" or "imported"). Indices into
     // pics never change, so these only grow.
     property var added: []
     property var addedOrigins: []
@@ -66,7 +67,7 @@ ApplicationWindow {
     }
     function kind(i) {
         if (i < dataSet.images.length)
-            return dataSet.kinds ? dataSet.kinds[i] : "theme";
+            return dataSet.kinds ? dataSet.kinds[i] : "shipped";
         const a = added.indexOf(pics[i]);
         return a >= 0 ? addedKinds[a] : "imported";
     }
@@ -110,7 +111,46 @@ ApplicationWindow {
             items: items
         };
     }
-    readonly property var pics: dataSet.images.concat(imports, added)
+    // A renamed file's new URL, by index; indices never change.
+    property var moved: ({})
+    readonly property var pics: dataSet.images.concat(imports, added).map((u, i) => moved[i] || u)
+    // Reference art from anywhere on disk; it joins this session's imports
+    // so it can be shown and used, without being copied into the library.
+    Files.FileDialog {
+        id: referencePicker
+        title: "Add reference art"
+        fileMode: Files.FileDialog.OpenFiles
+        nameFilters: ["Images (*.webp *.jpg *.jpeg *.png *.avif *.bmp)"]
+        onAccepted: addReferenceFiles(selectedFiles)
+    }
+    function addReference(art) {
+        if (art >= 0 && !refs.includes(art))
+            refs = refs.concat(art);
+    }
+    function addReferenceFiles(urls) {
+        let added = 0;
+        for (const u of urls) {
+            const url = u.toString();
+            if (!/\.(webp|jpe?g|png|avif|bmp)$/i.test(url))
+                continue;
+            if (!pics.includes(url))
+                imports = imports.concat(url);
+            addReference(pics.indexOf(url));
+            added++;
+        }
+        if (!added)
+            notify("Only images can be references");
+    }
+    // Whether a point in the window is over the reference drop zone, for
+    // drags from the library that end there.
+    function overReferences(x, y) {
+        if (!referenceZone.visible || !controls.visible || (compact && page !== 1))
+            return false;
+        const p = referenceZone.mapFromItem(win.contentItem, x, y);
+        const inView = controls.mapFromItem(win.contentItem, x, y);
+        return p.x >= 0 && p.y >= 0 && p.x <= referenceZone.width && p.y <= referenceZone.height
+            && inView.y >= 0 && inView.y <= controls.height;
+    }
     Files.FileDialog {
         id: picker
         fileMode: making ? Files.FileDialog.OpenFiles : Files.FileDialog.OpenFile
@@ -214,7 +254,8 @@ ApplicationWindow {
     property var results: []
     property var jobs: []
     property int serial: 0
-    property int filter: 0
+    // Launch on the Theme tab.
+    property int filter: 1
     property int count: 1
     property bool expanded: false
     property bool inspect: false
@@ -223,16 +264,60 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var library: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    // On the Theme tab the backgrounds the theme shipped with come first.
+    readonly property var shippedFirst: filter === 1 ? matching.filter(i => kind(i) === "shipped") : []
+    property var library: filter === 1 ? shippedFirst.concat(matching.filter(i => kind(i) !== "shipped")) : matching
+    // What the gallery draws: saved sets, or the library.
+    readonly property var galleryCells: filter === 3 ? sets : library
+    // An image's human-readable name: the one it was given, or one read
+    // from its file name ("7-golden-canyons.webp" is "Golden canyons").
     function label(i) {
         if (i < 0 || i >= pics.length)
             return "";
+        if (names[pics[i]])
+            return names[pics[i]];
         const parts = decodeURIComponent(pics[i]).split("/");
         const name = parts.pop().replace(/\.[^.]+$/, "");
         // Library candidates are named for their generation.
         if (/^candidate-\d+$/.test(name))
-            return (scenes[pics[i]] || parts.pop()) + " · " + name.split("-")[1];
-        return name.replace(/[-_]/g, " ");
+            return sentence((scenes[pics[i]] || parts.pop()) + " · " + name.split("-")[1]);
+        return sentence(name.replace(/^\d+-/, "").replace(/[-_]+/g, " ").trim() || name);
+    }
+    function sentence(text) {
+        return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+    function fileName(i) {
+        return i >= 0 && i < pics.length ? decodeURIComponent(pics[i]).split("/").pop() : "";
+    }
+    property var names: dataSet.names || ({})
+    // Shipped backgrounds are locked; anything else can be named.
+    function renamable(i) {
+        return live && i >= 0 && i < pics.length && kind(i) !== "shipped" && !imports.includes(pics[i]);
+    }
+    function renameImage(i, text) {
+        if (!renamable(i) || text.trim() === label(i))
+            return;
+        const before = pics[i];
+        const result = desktop.rename(before, text.trim());
+        notify(result.message);
+        if (!result.ok)
+            return;
+        let n = Object.assign({}, names);
+        delete n[before];
+        if (result.name)
+            n[result.image] = result.name;
+        if (result.image !== before) {
+            let m = Object.assign({}, moved);
+            m[i] = result.image;
+            moved = m;
+            if (makers[before]) {
+                let k = Object.assign({}, makers);
+                k[result.image] = k[before];
+                makers = k;
+            }
+        }
+        names = n;
     }
     property var scenes: dataSet.scenes || ({})
     function notify(s) {
@@ -261,7 +346,6 @@ ApplicationWindow {
     }
     function changeMode(i) {
         drafts[mode] = scene.text;
-        inspect = false;
         mode = i;
         sourceArt = selected;
         scene.text = drafts[i];
@@ -303,14 +387,41 @@ ApplicationWindow {
     // What made an image, for Details: the image maker and its model, or
     // "" when it didn't come from a batch here.
     function madeWith(art) {
-        if (!making || art < 0 || !pics[art])
+        if (art < 0 || !pics[art])
             return "";
         const path = localPath(pics[art]);
-        const batch = studio.history.find(b => b.candidates.some(c => c.path === path || c.keptAs === path));
+        let batch = making ? studio.history.find(b => b.candidates.some(c => c.path === path || c.keptAs === path)) : null;
         if (!batch || batch.backend === "manual")
+            batch = makers[pics[art]];
+        if (!batch)
             return "";
         const maker = ({codex: "Codex", openai: "OpenAI API", gemini: "Gemini API"})[batch.backend] || batch.backend;
         return batch.model ? maker + " · " + batch.model : maker;
+    }
+    // Images Oma Easel made, in the library or added to a theme, from
+    // collect()'s records; this session's generations count too.
+    property var makers: dataSet.makers || ({})
+    function byEasel(art) {
+        return art >= 0 && art < pics.length && (kind(art) === "generated" || !!makers[pics[art]]);
+    }
+    // One line on where an image came from, for the Image Details panel.
+    function provenance(art) {
+        if (art < 0 || art >= pics.length)
+            return "";
+        const theme = origin(art) || "";
+        if (byEasel(art))
+            return ["Oma Easel", madeWith(art), madeOn(art)].filter(t => t).join(" · ");
+        if (kind(art) === "shipped")
+            return "Shipped with " + theme + " · locked";
+        if (kind(art) === "theme")
+            return "Added to " + theme;
+        return theme ? "Imported · " + theme : "Imported";
+    }
+    // When it was made, for Image Details: "Nov 6, 2026", or "".
+    function madeOn(art) {
+        const record = art >= 0 ? makers[pics[art]] : null;
+        const when = record && record.createdAt ? new Date(record.createdAt) : null;
+        return when && !isNaN(when) ? when.toLocaleDateString(Qt.locale(), "MMM d, yyyy") : "";
     }
     // Everything the studio has for the theme joins the library.
     function refreshHistory() {
@@ -334,8 +445,6 @@ ApplicationWindow {
             view = 0;
     }
     function generate() {
-        if (inspect)
-            return;
         if (making) {
             const intent = mode === 1 ? "remix" : mode === 2 ? ["recompose", "extend", "view", "complement"][relationship] : "";
             if (!scene.text.trim() && mode === 0) {
@@ -454,7 +563,7 @@ ApplicationWindow {
     readonly property bool trashable: live && (kind(selected) === "generated" || kind(selected) === "imported")
     function trashSelected() {
         if (!trashable) {
-            notify("Theme originals stay put; only generated and imported artwork can be trashed");
+            notify(kind(selected) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
             return;
         }
         if (staged.includes(selected) || applied.includes(selected)) {
@@ -475,7 +584,7 @@ ApplicationWindow {
     // Every action, for the command palette: [name, keys, run].
     readonly property var actions: [
         ["Generate", "Ctrl+Enter", () => generate()],
-        ["Focus scene", "Ctrl+L", () => { page = 1; inspect = false; scene.forceActiveFocus(); }],
+        ["Focus scene", "Ctrl+L", () => { page = 1; scene.forceActiveFocus(); }],
         ["Create", "Ctrl+1", () => changeMode(0)],
         ["Remix selected", "Ctrl+2", () => changeMode(1)],
         ["Companion", "Ctrl+3", () => changeMode(2)],
@@ -512,7 +621,6 @@ ApplicationWindow {
         sequence: "Ctrl+L"
         onActivated: {
             page = 1;
-            inspect = false;
             scene.forceActiveFocus();
         }
     }
@@ -535,7 +643,7 @@ ApplicationWindow {
         if (view !== 3)
             view = 1;
         if (filter !== 3)
-            gallery.positionViewAtIndex(library.indexOf(selected), GridView.Contain);
+            gallery.positionViewAtIndex(galleryCells.indexOf(selected), GridView.Contain);
         page = 0;
         expanded = false;
     }
@@ -840,13 +948,80 @@ ApplicationWindow {
         }
     }
     component Art: Image {
+        id: artImage
         property int art: 0
-        source: pics[art]
+        // Oma Easel's mark in the corner of what it made.
+        property bool badged: true
+        source: art >= 0 ? pics[art] || "" : ""
         asynchronous: true
         cache: true
         sourceSize.width: width < 250 ? 360 : 1500
         fillMode: Image.PreserveAspectCrop
         clip: true
+        Badge {
+            visible: artImage.badged && artImage.status === Image.Ready && artImage.width >= 48 && byEasel(artImage.art)
+            size: Math.max(16, Math.min(28, Math.round(Math.min(artImage.paintedWidth, artImage.paintedHeight) * .2)))
+            // The visible image's corner: inside any letterboxing, and
+            // inside the frame when the image is cropped to fill it.
+            x: (artImage.width + Math.min(artImage.width, artImage.paintedWidth)) / 2 - width - 4
+            y: (artImage.height + Math.min(artImage.height, artImage.paintedHeight)) / 2 - height - 4
+        }
+    }
+    // A little box with Oma Easel's mark in it.
+    component Badge: Rectangle {
+        property int size: 18
+        width: size
+        height: size
+        color: "#e01f1d2b"
+        border.color: "#40f2d9b2"
+        border.width: 1
+        Image {
+            anchors.centerIn: parent
+            width: parent.size * .74
+            height: width * 48 / 57
+            source: "qrc:/assets/badge.png"
+            sourceSize.width: 228
+            smooth: true
+            mipmap: true
+        }
+    }
+    // Basic's scroll bar with square ends: nothing in Oma Easel is rounded.
+    component SquareBar: ScrollBar {
+        id: scroller
+        contentItem: Rectangle {
+            implicitWidth: scroller.interactive ? 6 : 2
+            implicitHeight: scroller.interactive ? 6 : 2
+            color: scroller.pressed ? ink : subtle
+            opacity: scroller.policy === ScrollBar.AlwaysOn || (scroller.active && scroller.size < 1) ? .75 : 0
+            Behavior on opacity {
+                enabled: !win.still
+                NumberAnimation {
+                    duration: 250
+                }
+            }
+        }
+    }
+    // A small padlock, for backgrounds Oma Easel won't change.
+    component Lock: Rectangle {
+        width: 18
+        height: 18
+        color: "#c0000000"
+        Rectangle {
+            x: 5
+            y: 3
+            width: 8
+            height: 7
+            color: "transparent"
+            border.color: "#e8e8e8"
+            border.width: 2
+        }
+        Rectangle {
+            x: 4
+            y: 8
+            width: 10
+            height: 7
+            color: "#e8e8e8"
+        }
     }
     component Rule: Rectangle {
         color: line
@@ -1024,52 +1199,50 @@ ApplicationWindow {
                             Btn {
                                 Layout.fillWidth: true
                                 text: modelData
-                                active: !inspect && mode === index
+                                active: mode === index
                                 onClicked: changeMode(index)
                             }
                         }
                     }
                     Rule {}
+                    // Create / Remix / Companion and Generate stay together;
+                    // the controls scroll when Image Details needs the room.
                     ScrollView {
                         id: controls
+                        ScrollBar.vertical: SquareBar {}
                         Layout.fillHeight: true
                         Layout.fillWidth: true
+                        // Open details come first; the controls get what's left.
+                        Layout.preferredHeight: inspect ? Math.min(controlsColumn.implicitHeight, 96) : controlsColumn.implicitHeight
+                        Layout.maximumHeight: controlsColumn.implicitHeight
+                        Layout.verticalStretchFactor: 1000
+                        Layout.minimumHeight: Math.min(controlsColumn.implicitHeight, 96)
                         contentWidth: availableWidth
                         clip: true
                         ColumnLayout {
+                            id: controlsColumn
                             width: controls.availableWidth
                             spacing: 12
                             Art {
-                                visible: inspect || mode !== 0
+                                visible: mode !== 0
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 120
-                                art: inspect ? selected : sourceArt
+                                art: sourceArt
                                 fillMode: Image.PreserveAspectFit
                             }
                             Section {
-                                visible: inspect || mode !== 0
-                                text: label(inspect ? selected : sourceArt)
-                            }
-                            Txt {
-                                visible: inspect
-                                text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
-                                color: subtle
-                            }
-                            Txt {
-                                visible: inspect && madeWith(selected) !== ""
-                                text: "Made with " + madeWith(selected)
-                                color: subtle
+                                visible: mode !== 0
+                                text: label(sourceArt)
                             }
                             Pick {
                                 id: relations
-                                visible: mode === 2 && !inspect
+                                visible: mode === 2
                                 Layout.fillWidth: true
                                 model: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
                                 currentIndex: relationship
                                 onActivated: i => relationship = i
                             }
                             RowLayout {
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 Section {
                                     text: mode === 0 ? "Scene" : "Direction"
@@ -1086,7 +1259,6 @@ ApplicationWindow {
                             TextArea {
                                 id: scene
                                 objectName: "sceneField"
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: Math.min(240, Math.max(122, win.height - 810))
                                 color: ink
@@ -1100,7 +1272,6 @@ ApplicationWindow {
                                 }
                             }
                             RowLayout {
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 Section {
                                     text: "References"
@@ -1111,7 +1282,6 @@ ApplicationWindow {
                                 }
                             }
                             Flow {
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 spacing: 6
                                 Repeater {
@@ -1126,38 +1296,51 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                                // Takes art dragged from the Background Library or
+                                // from the file manager; a click picks files.
                                 Rectangle {
+                                    id: referenceZone
                                     width: refs.length ? 64 : parent.width
                                     height: 48
-                                    color: panel
-                                    border.color: line
+                                    color: referenceDrop.containsDrag ? Qt.alpha(highlight, .15) : panel
+                                    border.color: referenceDrop.containsDrag || referenceHover.containsMouse ? highlight : line
                                     Txt {
                                         anchors.centerIn: parent
-                                        text: refs.length ? "+" : "Drop artwork here"
-                                        color: subtle
+                                        text: refs.length ? "+" : "Add reference art"
+                                        color: referenceDrop.containsDrag ? ink : subtle
                                     }
                                     DropArea {
+                                        id: referenceDrop
+                                        objectName: "reference-drop"
                                         anchors.fill: parent
+                                        onEntered: d => {
+                                            if (d.hasUrls)
+                                                d.accept(Qt.CopyAction);
+                                        }
                                         onDropped: d => {
-                                            if (!refs.includes(d.source.art))
-                                                refs = refs.concat(d.source.art);
+                                            if (d.hasUrls) {
+                                                addReferenceFiles(d.urls);
+                                                d.accept(Qt.CopyAction);
+                                            } else if (d.source && d.source.art !== undefined) {
+                                                addReference(d.source.art);
+                                            }
                                         }
                                     }
                                     MouseArea {
+                                        id: referenceHover
                                         anchors.fill: parent
-                                        onClicked: {
-                                            page = 2;
-                                            expanded = true;
-                                            filter = 0;
-                                        }
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        ToolTip.visible: containsMouse
+                                        ToolTip.delay: 600
+                                        ToolTip.text: "Drag art here from the Background Library or your file manager, or click to pick files"
+                                        onClicked: referencePicker.open()
                                     }
                                 }
                             }
                             Rule {
-                                visible: !inspect
                             }
                             RowLayout {
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 Section {
                                     text: "Theme influence"
@@ -1169,7 +1352,6 @@ ApplicationWindow {
                             }
                             Slider {
                                 id: influence
-                                visible: !inspect
                                 value: .8
                                 Layout.fillWidth: true
                                 implicitHeight: 22
@@ -1194,18 +1376,15 @@ ApplicationWindow {
                                 }
                             }
                             Section {
-                                visible: !inspect
                                 text: "Output"
                             }
                             Pick {
                                 Layout.fillWidth: true
-                                visible: !inspect
                                 model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
                                 currentIndex: target
                                 onActivated: i => target = i
                             }
                             RowLayout {
-                                visible: !inspect
                                 Layout.fillWidth: true
                                 Section {
                                     text: "Images"
@@ -1220,23 +1399,22 @@ ApplicationWindow {
                                 }
                             }
                             Btn {
-                                visible: !inspect
                                 text: advanced ? "− Advanced" : "+ Advanced"
                                 onClicked: advanced = !advanced
                             }
                             Pick {
-                                visible: advanced && !inspect
+                                visible: advanced
                                 Layout.fillWidth: true
                                 model: ["High quality", "Medium quality", "Draft"]
                             }
                             Txt {
-                                visible: advanced && !inspect && !(making && studio.manualPrompt)
+                                visible: advanced && !(making && studio.manualPrompt)
                                 Layout.fillWidth: true
                                 wrapMode: Text.Wrap
                                 text: making ? themeName + " · " + studio.backendLabel + " · " + screens[target].name : "Sample only · " + themeName + " · " + scene.text
                             }
                             TextArea {
-                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                visible: making && advanced && studio.manualPrompt !== ""
                                 Layout.fillWidth: true
                                 readOnly: true
                                 wrapMode: TextEdit.Wrap
@@ -1248,7 +1426,7 @@ ApplicationWindow {
                                 }
                             }
                             RowLayout {
-                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                visible: making && advanced && studio.manualPrompt !== ""
                                 Btn {
                                     text: "Copy prompt"
                                     onClicked: studio.copyPrompt()
@@ -1258,48 +1436,14 @@ ApplicationWindow {
                                     onClicked: picker.open()
                                 }
                             }
-                            Btn {
-                                visible: inspect
-                                text: "Stage on " + screens[target].name
-                                onClicked: assign(selected, target)
-                            }
-                        }
-                    }
-                    Rule {}
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Btn {
-                            text: favorites.includes(selected) ? "★" : "☆"
-                            onClicked: favorites = toggle(favorites, selected)
-                        }
-                        Txt {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            text: label(selected)
-                            color: subtle
-                        }
-                        Btn {
-                            visible: trashable
-                            text: "Trash"
-                            onClicked: trashSelected()
-                        }
-                        Btn {
-                            text: "Details"
-                            active: inspect
-                            onClicked: inspect = !inspect
                         }
                     }
                     Btn {
                         Layout.fillWidth: true
                         implicitHeight: 38
                         primary: true
-                        text: inspect ? "Remix selected" : (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
-                        onClicked: {
-                            if (inspect)
-                                changeMode(1);
-                            else
-                                generate();
-                        }
+                        text: (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
+                        onClicked: generate()
                     }
                     Txt {
                         Layout.alignment: Qt.AlignHCenter
@@ -1307,6 +1451,217 @@ ApplicationWindow {
                         text: !making ? "Local samples · no API calls" : studio.manual ? "Manual · paste the prompt into any image platform" : "Making images with " + studio.backendLabel
                         font.pixelSize: 11
                         color: subtle
+                    }
+                    Item {
+                        Layout.fillHeight: true
+                        Layout.verticalStretchFactor: 1
+                    }
+                    // Image Details for the selected image, pinned to the bottom:
+                    // its name and actions, then where it came from. Opened, it
+                    // grows upward to fit everything else, up to Generate.
+                    Rectangle {
+                        objectName: "details-panel"
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: detailsRows.implicitHeight + 12
+                        Layout.maximumHeight: detailsRows.implicitHeight + 12
+                        Layout.minimumHeight: Math.min(detailsRows.implicitHeight + 12, detailsHead.implicitHeight + 12 + (inspect ? 80 : 0))
+                        color: panel
+                        border.color: line
+                        border.width: 1
+                        ColumnLayout {
+                            id: detailsRows
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            anchors.leftMargin: 4
+                            spacing: 2
+                            RowLayout {
+                                id: detailsHead
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Btn {
+                                    text: favorites.includes(selected) ? "★" : "☆"
+                                    onClicked: favorites = toggle(favorites, selected)
+                                }
+                                Txt {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: label(selected)
+                                    elide: Text.ElideRight
+                                }
+                                Btn {
+                                    visible: trashable
+                                    text: "Trash"
+                                    onClicked: trashSelected()
+                                }
+                                Btn {
+                                    objectName: "details-toggle"
+                                    text: (inspect ? "▾ " : "▸ ") + "Details"
+                                    active: inspect
+                                    onClicked: inspect = !inspect
+                                }
+                            }
+                            RowLayout {
+                                // Opened, the full details below say it all.
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 9
+                                Layout.rightMargin: 6
+                                Layout.preferredHeight: 22
+                                spacing: 7
+                                Badge {
+                                    visible: byEasel(selected)
+                                    size: 18
+                                }
+                                Lock {
+                                    visible: kind(selected) === "shipped"
+                                }
+                                Txt {
+                                    objectName: "details-origin"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: provenance(selected)
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    ToolTip.visible: originHover.containsMouse && truncated
+                                    ToolTip.text: text
+                                    MouseArea {
+                                        id: originHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        acceptedButtons: Qt.NoButton
+                                    }
+                                }
+                            }
+                            ScrollView {
+                                id: detailsMore
+                                ScrollBar.vertical: SquareBar {}
+                                objectName: "details-more"
+                                visible: inspect
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.preferredHeight: moreColumn.implicitHeight
+                                Layout.leftMargin: 9
+                                Layout.rightMargin: 6
+                                Layout.topMargin: 6
+                                contentWidth: availableWidth
+                                clip: true
+                                ColumnLayout {
+                                    id: moreColumn
+                                    width: detailsMore.availableWidth
+                                    spacing: 10
+                                    Art {
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: 120
+                                        art: selected
+                                        fillMode: Image.PreserveAspectFit
+                                    }
+                                    // Image Details: the name (editable unless the
+                                    // theme shipped it), then the file it lives in.
+                                    TextField {
+                                        id: imageName
+                                        objectName: "image-name"
+                                        Layout.fillWidth: true
+                                        readOnly: !renamable(selected)
+                                        text: label(selected)
+                                        font.bold: true
+                                        color: ink
+                                        selectByMouse: true
+                                        // Flush with the lines below until it's being edited.
+                                        leftPadding: activeFocus ? 6 : 0
+                                        ToolTip.visible: hovered && !activeFocus
+                                        ToolTip.delay: 600
+                                        ToolTip.text: readOnly ? "Shipped with the theme · locked" : "Click to rename · Enter to save"
+                                        background: Rectangle {
+                                            color: imageName.activeFocus ? panel : "transparent"
+                                            border.color: imageName.activeFocus ? highlight : imageName.hovered && !imageName.readOnly ? line : "transparent"
+                                        }
+                                        onAccepted: {
+                                            renameImage(selected, text);
+                                            text = Qt.binding(() => label(selected));
+                                            work.forceActiveFocus();
+                                        }
+                                        onActiveFocusChanged: {
+                                            if (!activeFocus)
+                                                text = Qt.binding(() => label(selected));
+                                        }
+                                        Keys.onEscapePressed: work.forceActiveFocus()
+                                    }
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Txt {
+                                            objectName: "image-file"
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 1
+                                            text: fileName(selected)
+                                            color: subtle
+                                            font.pixelSize: 12
+                                            elide: Text.ElideMiddle
+                                        }
+                                        Btn {
+                                            visible: live
+                                            text: "Copy path"
+                                            onClicked: {
+                                                desktop.copyText(localPath(pics[selected]));
+                                                notify("Copied " + localPath(pics[selected]));
+                                            }
+                                        }
+                                        Btn {
+                                            text: "Open"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Open in your image viewer"
+                                            onClicked: Qt.openUrlExternally(pics[selected])
+                                        }
+                                    }
+                                    Txt {
+                                        text: (origin(selected) || "Imported") + " · " + ({shipped: "shipped with the theme", theme: "added to the theme", generated: "generated", imported: "imported"}[kind(selected)] || "")
+                                        color: subtle
+                                    }
+                                    RowLayout {
+                                        objectName: "attribution"
+                                        visible: byEasel(selected)
+                                        spacing: 7
+                                        Badge {
+                                            size: 18
+                                        }
+                                        Txt {
+                                            Layout.fillWidth: true
+                                            text: "Generated by Oma Easel" + (madeOn(selected) ? " · " + madeOn(selected) : "")
+                                            color: ink
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                    Txt {
+                                        visible: madeWith(selected) !== ""
+                                        text: "Made with " + madeWith(selected)
+                                        color: subtle
+                                    }
+                                    Txt {
+                                        visible: kind(selected) === "shipped"
+                                        text: "Locked: Oma Easel won't remove a background the theme shipped with."
+                                        color: subtle
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                    RowLayout {
+                                        spacing: 4
+                                        Btn {
+                                            text: "Stage on " + screens[target].name
+                                            onClicked: assign(selected, target)
+                                        }
+                                        Btn {
+                                            text: "Remix"
+                                            onClicked: changeMode(1)
+                                        }
+                                    }
+                                    Item {
+                                        implicitHeight: 4
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 Rectangle {
@@ -1656,7 +2011,7 @@ ApplicationWindow {
                         Layout.bottomMargin: libraryHidden ? 4 : 0
                         Btn {
                             objectName: "libraryToggle"
-                            text: (compact ? "" : libraryHidden ? "▸ " : "▾ ") + "Backgrounds"
+                            text: (compact ? "" : libraryHidden ? "▸ " : "▾ ") + "Background Library"
                             font.bold: true
                             enabled: !compact
                             onClicked: toggleLibrary()
@@ -1726,8 +2081,8 @@ ApplicationWindow {
                         clip: true
                         cellWidth: width / Math.max(1, Math.floor(width / 146))
                         cellHeight: 94
-                        model: filter === 3 ? sets : library
-                        ScrollBar.vertical: ScrollBar {}
+                        model: galleryCells
+                        ScrollBar.vertical: SquareBar {}
                         Txt {
                             anchors.centerIn: parent
                             visible: gallery.count === 0
@@ -1739,6 +2094,7 @@ ApplicationWindow {
                             height: gallery.cellHeight
                             property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
                             Rectangle {
+                                visible: imageIndex >= 0
                                 anchors.fill: parent
                                 anchors.margins: 3
                                 color: panel
@@ -1753,6 +2109,15 @@ ApplicationWindow {
                                     width: parent.width - 8
                                     height: parent.height - 8
                                     fillMode: Image.PreserveAspectFit
+                                    Lock {
+                                        objectName: "lock-" + imageIndex
+                                        visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
+                                        x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
+                                        y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
+                                        ToolTip.visible: touch.containsMouse
+                                        ToolTip.delay: 600
+                                        ToolTip.text: "Shipped with the theme · locked"
+                                    }
                                     MouseArea {
                                         id: touch
                                         anchors.fill: parent
@@ -1783,9 +2148,16 @@ ApplicationWindow {
                                             ghost.y = p.y - ghost.height / 2;
                                             ghost.Drag.active = true;
                                         }
-                                        onReleased: {
-                                            if (ghost.Drag.active)
+                                        onReleased: mouse => {
+                                            // The references take a drop by where it lands, so
+                                            // it can't miss on the way through the controls.
+                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                            if (ghost.Drag.active && overReferences(p.x, p.y)) {
+                                                ghost.Drag.cancel();
+                                                addReference(imageIndex);
+                                            } else if (ghost.Drag.active) {
                                                 ghost.Drag.drop();
+                                            }
                                             ghost.Drag.active = false;
                                         }
                                         onCanceled: {

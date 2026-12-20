@@ -166,6 +166,40 @@ int Library::migrateCache(const Paths &paths) {
     return int(moved.size());
 }
 
+QHash<QString, QString> Library::names() const {
+    QHash<QString, QString> found;
+    QFile file(m_paths.data + "/names.json");
+    if (!file.open(QIODevice::ReadOnly))
+        return found;
+    const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+    for (auto it = object.begin(); it != object.end(); ++it)
+        found.insert(it.key(), it.value().toString());
+    return found;
+}
+
+QString Library::nameOf(const QString &path) const {
+    return names().value(path);
+}
+
+bool Library::setName(const QString &path, const QString &name) const {
+    QJsonObject object;
+    const auto all = names();
+    for (auto it = all.begin(); it != all.end(); ++it)
+        object.insert(it.key(), it.value());
+    if (name.trimmed().isEmpty())
+        object.remove(path);
+    else
+        object.insert(path, name.trimmed());
+    return QDir().mkpath(m_paths.data) && writeJson(m_paths.data + "/names.json", object);
+}
+
+bool Library::moveName(const QString &from, const QString &to) const {
+    const QString name = nameOf(from);
+    if (name.isEmpty())
+        return true;
+    return setName(from, {}) && setName(to, name);
+}
+
 // "Misty harbor at dawn, fishing boats" becomes "misty-harbor-dawn-fishing-boats".
 QString Library::slugify(const QString &text, int maxWords) {
     QString lower = text.toLower();
@@ -280,7 +314,9 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
             existing << file;
         base = QString("%1-%2")
                    .arg(nextNumber(existing))
-                   .arg(slugify(name.isEmpty() ? batch.value("scene").toString() : name));
+                   .arg(slugify(!name.isEmpty()           ? name
+                                : !nameOf(candidate).isEmpty() ? nameOf(candidate)
+                                                               : batch.value("scene").toString()));
     }
 
     Kept kept;
@@ -333,6 +369,12 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
             kept.extraCopy = copy;
         else if (error)
             *error = "Kept, but could not copy it to " + folder;
+    }
+    // A name given to the candidate follows it into the theme.
+    if (!variant) {
+        const QString given = nameOf(candidate);
+        if (!given.isEmpty())
+            setName(kept.exported, given);
     }
     return kept;
 }
