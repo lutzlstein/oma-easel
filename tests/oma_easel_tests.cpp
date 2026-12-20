@@ -1616,6 +1616,19 @@ private slots:
         QCOMPARE(window->property("library").toList(), QVariantList{0});
         window->setProperty("filter", 3);
         QCOMPARE(window->property("galleryRows").toList().size(), 0);
+
+        // Dragging the line above the library makes it taller.
+        window->setProperty("filter", 0);
+        QQuickItem *gallery = findItem(quick->contentItem(), "gallery");
+        QQuickItem *splitter = findItem(quick->contentItem(), "library-splitter");
+        QVERIFY(gallery && splitter);
+        const qreal before = gallery->height();
+        const QPoint grab = splitter->mapToScene(QPointF(splitter->width() / 2, 0)).toPoint();
+        QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, grab);
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseMove(quick, grab - QPoint(0, 20 * step), 10);
+        QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, grab - QPoint(0, 200), 10);
+        QTRY_VERIFY(gallery->height() > before + 150);
     }
 
     void dashboardDoubleClickedSetStagesWholeSet()
