@@ -264,7 +264,14 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    // Images whose file went away while the app was open, such as a
+    // theme's when the theme is deleted: they leave the library.
+    property var missing: []
+    function lost(i) {
+        if (i >= 0 && !missing.includes(i))
+            missing = missing.concat(i);
+    }
+    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && !missing.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
     // Library candidates that went into a theme, by URL: saved in a set,
     // or applied, which saves one first.
     property var chosen: (dataSet.chosen || []).reduce((m, u) => (m[u] = true, m), {})
@@ -360,7 +367,7 @@ ApplicationWindow {
                 rows.push({cells: items.slice(n, n + columns), orphan: orphan});
         };
         if (filter === 3) {
-            chunk(sets, false);
+            chunk(sets.filter(set => !set.items.some(i => missing.includes(i))), false);
             return rows;
         }
         for (const g of groups) {
@@ -1172,6 +1179,8 @@ ApplicationWindow {
         sourceSize.width: width < 250 ? 360 : 1500
         fillMode: Image.PreserveAspectCrop
         clip: true
+        // Later, so the library can drop it without ending this item mid-signal.
+        onStatusChanged: if (status === Image.Error) Qt.callLater(lost, art)
         Badge {
             visible: artImage.badged && artImage.status === Image.Ready && artImage.width >= 48 && byEasel(artImage.art)
             size: Math.max(16, Math.min(28, Math.round(Math.min(artImage.paintedWidth, artImage.paintedHeight) * .2)))
