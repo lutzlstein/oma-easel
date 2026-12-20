@@ -1318,6 +1318,9 @@ private slots:
         DesktopBridge desktop(paths, bridge);
         const QVariantMap data = desktop.collect();
         QCOMPARE(data.value("kinds").toStringList(), QStringList({"shipped", "generated"}));
+        // Each launch notes when it started, for the next one's "Last session".
+        QVERIFY(data.value("previousLaunch").toString().isEmpty());
+        QVERIFY(!desktop.collect().value("previousLaunch").toString().isEmpty());
         // The generation is credited to Oma Easel; the theme's own isn't.
         const QVariantMap makers = data.value("makers").toMap();
         QCOMPARE(makers.size(), 1);
@@ -1402,6 +1405,15 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "orphaned", Q_RETURN_ARG(QVariant, orphan), Q_ARG(QVariant, 1)));
         QVERIFY(orphan.toBool());
         QCOMPARE(window->property("orphans").toList(), (QVariantList{1}));
+        // Oma Easel's images are grouped by how long ago they were made;
+        // this one is from before this launch, with no session before it.
+        QVariant made;
+        QVERIFY(QMetaObject::invokeMethod(window, "age", Q_RETURN_ARG(QVariant, made), Q_ARG(QVariant, 1)));
+        QCOMPARE(made.toMap().value("label").toString(), QString("Today"));
+        const QVariantList sections = window->property("groups").toList().value(0).toMap().value("sections").toList();
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections.at(0).toMap().value("title").toString(), QString("Original"));
+        QCOMPARE(sections.at(1).toMap().value("orphans").toList(), (QVariantList{1}));
         // Ctrl+click picks one, Shift+click the run up to it; Trash then acts
         // on the picks, and only the generation can go.
         QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 0), Q_ARG(QVariant, int(Qt::ControlModifier))));

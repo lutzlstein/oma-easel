@@ -1,6 +1,7 @@
 #include "desktopbridge.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QGuiApplication>
 #include <QDirIterator>
@@ -147,7 +148,9 @@ QVariantMap DesktopBridge::collect() const {
         makers.insert(QUrl::fromLocalFile(canonical(path)).toString(),
                       QVariantMap{{"backend", backend},
                                   {"model", record.value("model").toString()},
-                                  {"createdAt", record.value("createdAt").toString()}});
+                                  // Records from before createdAt go by the file's date.
+                                  {"createdAt", record.contains("createdAt") ? record.value("createdAt").toString()
+                                                : QFileInfo(path).lastModified().toString(Qt::ISODate)}});
     };
     // The artwork library, newest generation first.
     for (const QString &theme : QDir(m_paths.artwork).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
@@ -222,6 +225,20 @@ QVariantMap DesktopBridge::collect() const {
                 sets << set;
         }
 
+    // When the last session started, so the library can tell this
+    // session's images from the last one's; this launch becomes the last.
+    QString previousLaunch;
+    {
+        QFile launches(m_paths.data + "/launches.json");
+        if (launches.open(QIODevice::ReadOnly))
+            previousLaunch = QJsonDocument::fromJson(launches.readAll()).object().value("last").toString();
+        launches.close();
+        QDir().mkpath(m_paths.data);
+        // A screenshot isn't a session.
+        if (qEnvironmentVariableIsEmpty("OMA_EASEL_SCREENSHOT") && launches.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            launches.write(QJsonDocument(QJsonObject{{"last", QDateTime::currentDateTime().toString(Qt::ISODate)}}).toJson());
+    }
+
     // A map's keys come out sorted, so the active theme is named.
     return {{"active", active},
             {"themes", themes},
@@ -232,6 +249,7 @@ QVariantMap DesktopBridge::collect() const {
             {"scenes", scenes},
             {"makers", makers},
             {"chosen", chosen},
+            {"previousLaunch", previousLaunch},
             {"names", names},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},

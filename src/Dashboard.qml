@@ -275,12 +275,35 @@ ApplicationWindow {
     function orphaned(i) {
         return kind(i) === "generated" && !chosen[pics[i]] && !results.includes(i) && !staged.includes(i) && !applied.includes(i) && !refs.includes(i);
     }
-    // Backgrounds the theme shipped with come first.
-    function ordered(items) {
-        return items.filter(i => kind(i) === "shipped").concat(items.filter(i => kind(i) !== "shipped"));
+    // When this session and the last one started, to say how old what
+    // Oma Easel made is.
+    readonly property date sessionStart: new Date()
+    readonly property var lastLaunch: dataSet.previousLaunch ? new Date(dataSet.previousLaunch) : null
+    // How long ago Oma Easel made an image, as {label, rank}: "This
+    // session", "Last session", "3 days ago", "2 weeks ago"; lower ranks are
+    // newer. Orphans will be cleaned up after 30 days.
+    function age(i) {
+        const record = makers[pics[i]];
+        const made = record && record.createdAt ? new Date(record.createdAt) : null;
+        if (!made || isNaN(made))
+            return i >= dataSet.images.length ? {label: "This session", rank: 0} : {label: "Earlier", rank: 1e6};
+        if (made >= sessionStart)
+            return {label: "This session", rank: 0};
+        if (lastLaunch && made >= lastLaunch)
+            return {label: "Last session", rank: 1};
+        const days = Math.floor((sessionStart - made) / 86400000);
+        if (days < 1)
+            return {label: "Today", rank: 2};
+        if (days < 7)
+            return {label: days === 1 ? "Yesterday" : days + " days ago", rank: 2 + days};
+        const weeks = Math.floor(days / 7);
+        return {label: weeks === 1 ? "1 week ago" : weeks + " weeks ago", rank: 10 + weeks};
     }
     // The library in groups: on All one per theme, the active theme first;
-    // elsewhere one. Each ends with its orphans. {theme, items, orphans}
+    // elsewhere one. Each group has sections: what the theme shipped with,
+    // on its own at the top; what was added to it by hand or imported; then
+    // what Oma Easel made, by how long ago, its orphans last in each.
+    // {theme, sections: [{kind, title, items, orphans}]}
     readonly property var groups: {
         if (filter === 3)
             return [];
@@ -289,15 +312,29 @@ ApplicationWindow {
         names.sort((a, b) => (b === themeName) - (a === themeName) || a.localeCompare(b));
         return names.map(name => {
             const mine = byTheme ? matching.filter(i => (origin(i) || "") === name) : matching;
+            const made = mine.filter(i => byEasel(i));
+            let sections = [
+                {kind: "shipped", title: "Original", items: mine.filter(i => kind(i) === "shipped"), orphans: []},
+                {kind: "added", title: "Added", items: mine.filter(i => kind(i) !== "shipped" && !byEasel(i)), orphans: []}
+            ];
+            let buckets = {};
+            for (const i of made) {
+                const when = age(i);
+                const bucket = buckets[when.label] || (buckets[when.label] = {kind: "easel", title: when.label, rank: when.rank, items: [], orphans: []});
+                (orphaned(i) ? bucket.orphans : bucket.items).push(i);
+            }
+            const easel = Object.values(buckets).sort((a, b) => a.rank - b.rank);
+            sections = sections.filter(sec => sec.items.length).concat(easel);
             return {
                 theme: name,
-                items: ordered(mine.filter(i => !orphaned(i))),
-                orphans: mine.filter(i => orphaned(i))
+                count: mine.length,
+                easel: made.length,
+                sections: sections
             };
         });
     }
-    property var library: groups.reduce((all, g) => all.concat(g.items, g.orphans), [])
-    readonly property var orphans: groups.reduce((all, g) => all.concat(g.orphans), [])
+    property var library: groups.reduce((all, g) => all.concat(...g.sections.map(sec => sec.items.concat(sec.orphans))), [])
+    readonly property var orphans: groups.reduce((all, g) => all.concat(...g.sections.map(sec => sec.orphans)), [])
     // Images picked for a bulk action (Ctrl+click, Shift+click, or the
     // check in a thumbnail's corner), and where a Shift+click range starts.
     property var picked: []
@@ -313,7 +350,8 @@ ApplicationWindow {
         pickAnchor = i;
     }
     // What the gallery draws, row by row: a header for each theme on All,
-    // one for each group's orphans, and rows of cells.
+    // one for each section, and rows of cells. A section's orphans start a
+    // row of their own, faded.
     readonly property int columns: Math.max(1, Math.floor((gallery.width - 4) / 146))
     readonly property var galleryRows: {
         let rows = [];
@@ -327,11 +365,16 @@ ApplicationWindow {
         }
         for (const g of groups) {
             if (filter === 0)
-                rows.push({header: "theme", theme: g.theme, count: g.items.length + g.orphans.length});
-            chunk(g.items, false);
-            if (g.orphans.length) {
-                rows.push({header: "orphans", theme: g.theme, items: g.orphans});
-                chunk(g.orphans, true);
+                rows.push({header: "theme", theme: g.theme, count: g.count});
+            let easelShown = false;
+            for (const sec of g.sections) {
+                if (sec.kind === "easel" && !easelShown) {
+                    rows.push({header: "easel", count: g.easel});
+                    easelShown = true;
+                }
+                rows.push({header: "section", kind: sec.kind, title: sec.title, count: sec.items.length + sec.orphans.length, orphans: sec.orphans});
+                chunk(sec.items, false);
+                chunk(sec.orphans, true);
             }
         }
         return rows;
@@ -342,8 +385,13 @@ ApplicationWindow {
     // Scrolls the library to an image's row.
     function reveal(i) {
         const row = rowOf(i);
-        if (row >= 0)
-            gallery.positionViewAtIndex(row, ListView.Contain);
+        if (row < 0)
+            return;
+        // Rows differ in height, so place it twice: the first pass makes
+        // the rows on the way, the second lands with their real heights.
+        gallery.forceLayout();
+        gallery.positionViewAtIndex(row, ListView.Contain);
+        gallery.positionViewAtIndex(row, ListView.Contain);
     }
     // An image's human-readable name: the one it was given, or one read
     // from its file name ("7-golden-canyons.webp" is "Golden canyons").
@@ -2238,7 +2286,7 @@ ApplicationWindow {
                             id: rowItem
                             readonly property var entry: modelData
                             width: gallery.width
-                            height: entry.header ? 30 : gallery.cellHeight
+                            height: entry.header === "section" ? 26 : entry.header ? 32 : gallery.cellHeight
                             // On All, each theme's name and colors head its backgrounds.
                             RowLayout {
                                 visible: rowItem.entry.header === "theme"
@@ -2270,30 +2318,60 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                 }
                             }
-                            // Generated candidates nobody chose, suggested for deletion.
+                            // What Oma Easel made heads its sections.
                             RowLayout {
-                                objectName: rowItem.entry.header === "orphans" ? "orphans-" + (rowItem.entry.theme || "") : ""
-                                visible: rowItem.entry.header === "orphans"
+                                visible: rowItem.entry.header === "easel"
                                 anchors.fill: parent
                                 anchors.leftMargin: 3
-                                anchors.topMargin: 4
+                                anchors.topMargin: 6
                                 spacing: 6
+                                Badge {
+                                    size: 16
+                                }
                                 Txt {
-                                    text: "Orphaned · " + (rowItem.entry.items || []).length
+                                    text: "Oma Easel"
                                     font.bold: true
-                                    color: ink
                                 }
                                 Txt {
                                     Layout.fillWidth: true
-                                    text: "not saved to a theme in a set · suggested for deletion"
+                                    text: (rowItem.entry.count || 0) + ""
                                     color: subtle
+                                }
+                            }
+                            // A section: Original, Added, or how long ago Oma Easel
+                            // made it. Its orphans are suggested for deletion.
+                            RowLayout {
+                                objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
+                                visible: rowItem.entry.header === "section"
+                                anchors.fill: parent
+                                anchors.leftMargin: rowItem.entry.kind === "easel" ? 25 : 3
+                                anchors.topMargin: 4
+                                spacing: 6
+                                Txt {
+                                    text: rowItem.entry.title || ""
+                                    font.bold: rowItem.entry.kind !== "easel"
+                                    color: rowItem.entry.kind === "easel" ? ink : subtle
+                                }
+                                Txt {
+                                    text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : "")
+                                    color: subtle
+                                }
+                                Txt {
+                                    Layout.fillWidth: true
+                                    visible: (rowItem.entry.orphans || []).length > 0
+                                    text: "· " + (rowItem.entry.orphans || []).length + " orphaned, not saved to a theme in a set · suggested for deletion"
+                                    color: subtle
+                                }
+                                Item {
+                                    Layout.fillWidth: true
+                                    visible: !(rowItem.entry.orphans || []).length
                                 }
                                 Btn {
                                     objectName: "select-orphans"
-                                    visible: live
-                                    implicitHeight: 24
-                                    text: "Select all"
-                                    onClicked: picked = [...new Set(picked.concat(rowItem.entry.items))]
+                                    visible: live && (rowItem.entry.orphans || []).length > 0
+                                    implicitHeight: 22
+                                    text: "Select orphans"
+                                    onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
                                 }
                             }
                             Row {
