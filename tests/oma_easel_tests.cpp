@@ -22,6 +22,7 @@
 #include "desktopbridge.h"
 #include "library.h"
 #include "promptbuilder.h"
+#include "rendererplugin.h"
 #include "screens.h"
 #include "studio.h"
 #include "themelibrary.h"
@@ -1013,6 +1014,80 @@ private slots:
         QCOMPARE(GeminiGenerator::aspectRatio(Target{2256, 1504, {}}), QString("3:2"));
         QCOMPARE(GeminiGenerator::aspectRatio(Target{1080, 2400, {}}), QString("9:16"));
         QCOMPARE(GeminiGenerator::aspectRatio(Target{1600, 2560, {}}), QString("2:3"));
+    }
+
+    void rendererPluginIsInstalledUpdatedAndEnabled()
+    {
+        QTemporaryDir dir;
+        const QString bundled = dir.filePath("bundled"), installed = dir.filePath("installed");
+        const QString log = dir.filePath("log"), state = dir.filePath("enabled");
+        QDir().mkpath(bundled + "/tests");
+        write(bundled + "/manifest.json", "{}");
+        write(bundled + "/Background.qml", "v1");
+        write(bundled + "/tests/run", "not copied");
+        // A fake omarchy: lists the plugin once it's installed, enabled when
+        // the state file says so, and logs every call.
+        write(dir.filePath("omarchy"),
+              "#!/bin/sh\necho \"$*\" >> '" + log.toUtf8() + "'\n"
+              "case \"$1 $2\" in\n"
+              "  'plugin list') if [ -f '" + installed.toUtf8() + "/manifest.json' ]; then\n"
+              "      [ -f '" + state.toUtf8() + "' ] && e=true || e=false\n"
+              "      echo \"[{\\\"id\\\":\\\"io.github.lutzlstein.oma-easel\\\",\\\"enabled\\\":$e}]\"\n"
+              "    else echo '[]'; fi ;;\n"
+              "  'plugin enable') touch '" + state.toUtf8() + "' ;;\n"
+              "  'plugin disable') rm -f '" + state.toUtf8() + "' ;;\n"
+              "esac\n");
+        write(dir.filePath("omarchy-shell"), "#!/bin/sh\necho \"shell $*\" >> '" + log.toUtf8() + "'\n");
+        for (const QString &tool : {"omarchy", "omarchy-shell"})
+            QVERIFY(QFile::setPermissions(dir.filePath(tool), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        RendererPlugin::Options options;
+        options.bundled = bundled;
+        options.installed = installed;
+        options.commands = {dir.filePath("omarchy"), dir.filePath("omarchy-shell")};
+        auto calls = [&] {
+            QFile file(log);
+            file.open(QIODevice::ReadOnly);
+            const QString text = QString::fromUtf8(file.readAll());
+            file.remove();
+            return text;
+        };
+
+        // First launch: copies the plugin's files, has the shell find it, enables it.
+        RendererPlugin::Result result = RendererPlugin::ensure(options);
+        QVERIFY2(result.ready, qPrintable(result.message));
+        QVERIFY(result.updated && result.enabled);
+        QVERIFY(QFile::exists(installed + "/Background.qml"));
+        QVERIFY(!QFile::exists(installed + "/tests/run"));
+        QString text = calls();
+        QVERIFY(text.contains("shell shell rescanPlugins"));
+        QVERIFY(text.contains("plugin enable io.github.lutzlstein.oma-easel"));
+
+        // Nothing changed: only a look at the plugin list.
+        result = RendererPlugin::ensure(options);
+        QVERIFY(result.ready && !result.updated && !result.enabled);
+        QCOMPARE(calls().trimmed(), QString("plugin list --json"));
+
+        // An update reloads the running plugin with its new files.
+        write(bundled + "/Background.qml", "v2");
+        result = RendererPlugin::ensure(options);
+        QVERIFY(result.ready && result.updated && !result.enabled);
+        QFile updated(installed + "/Background.qml");
+        QVERIFY(updated.open(QIODevice::ReadOnly));
+        QCOMPARE(updated.readAll(), QByteArray("v2"));
+        text = calls();
+        QVERIFY(text.indexOf("plugin disable") < text.indexOf("plugin enable"));
+        QVERIFY(text.contains("plugin disable"));
+
+        // Turned off since: turned back on.
+        QFile::remove(state);
+        result = RendererPlugin::ensure(options);
+        QVERIFY(result.ready && result.enabled && !result.updated);
+
+        // No omarchy: not ready, and says why.
+        options.commands.omarchy = dir.filePath("missing");
+        result = RendererPlugin::ensure(options);
+        QVERIFY(!result.ready);
+        QVERIFY(result.message.contains("Omarchy"));
     }
 
     void retiredGeminiModelFallsBackToDefault()

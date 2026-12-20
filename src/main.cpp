@@ -70,6 +70,10 @@ int main(int argc, char *argv[]) {
     desktop.setSettings(qobject_cast<Settings *>(studio.settingsObject()));
     // A preview a crash interrupted ends before anything is read.
     desktop.recover();
+    // The per-screen renderer ships with the app; make sure it's installed,
+    // current, and running. Screenshot runs leave the desktop alone.
+    if (qEnvironmentVariableIsEmpty("OMA_EASEL_SCREENSHOT"))
+        desktop.startRenderer();
 
     QFile page(":/Dashboard.qml");
     if (!page.open(QIODevice::ReadOnly))

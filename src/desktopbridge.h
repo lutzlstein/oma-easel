@@ -32,7 +32,8 @@ class Settings;
 // state, so a crash mid-preview is undone at the next launch.
 class DesktopBridge : public QObject {
     Q_OBJECT
-    Q_PROPERTY(bool perScreen READ perScreen CONSTANT)
+    Q_PROPERTY(bool perScreen READ perScreen NOTIFY perScreenChanged)
+    Q_PROPERTY(QString rendererMessage READ rendererMessage NOTIFY perScreenChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool previewing READ previewing NOTIFY previewingChanged)
 
@@ -59,6 +60,11 @@ public:
     // has always read them.
     QVariantMap collect() const;
     bool perScreen() const;
+    QString rendererMessage() const { return m_rendererMessage; }
+    // Installs or updates the bundled background renderer plugin and enables
+    // it, off the GUI thread, then announces perScreenChanged once the
+    // renderer answers. Called at launch.
+    void startRenderer();
     bool busy() const { return m_busy; }
     bool previewing() const { return m_previewing; }
     // Export format, quality and extra folder come from here; without it,
@@ -89,6 +95,7 @@ public:
     Q_INVOKABLE QVariantMap trash(const QString &image);
 
 signals:
+    void perScreenChanged();
     void busyChanged();
     void applyFinished(bool ok, const QString &message);
     void previewingChanged();
@@ -137,6 +144,8 @@ private:
     QTimer m_verify;
     Settings *m_settings = nullptr;
     bool m_previewing = false;
+    QString m_rendererMessage;
+    int m_rendererChecks = 0;
     QString m_previewTheme;
     QFileSystemWatcher m_themeWatcher;
 };
