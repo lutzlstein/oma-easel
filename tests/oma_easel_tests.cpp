@@ -1577,6 +1577,47 @@ private slots:
         qunsetenv("XDG_DATA_HOME");
     }
 
+    void dashboardDropsImagesWhoseFilesWentAway()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QImage wide(120, 50, QImage::Format_RGB32);
+        wide.fill(Qt::blue);
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/2-dune.png"));
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        QVariantMap data = desktop.collect();
+        data.insert("sets", QVariantList{QVariantMap{{"name", "Dune"}, {"theme", "nord"},
+                                                     {"background", data.value("images").toList().value(1)}}});
+        // Its theme is deleted while the app is open.
+        QVERIFY(QFile::remove(paths.stockThemes + "/nord/backgrounds/2-dune.png"));
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+        window->setProperty("filter", 0);
+        // It leaves the library, and its set leaves Sets.
+        QTRY_COMPARE(window->property("missing").toList(), QVariantList{1});
+        QCOMPARE(window->property("library").toList(), QVariantList{0});
+        window->setProperty("filter", 3);
+        QCOMPARE(window->property("galleryRows").toList().size(), 0);
+    }
+
     void dashboardDoubleClickedSetStagesWholeSet()
     {
         QTemporaryDir dir;
