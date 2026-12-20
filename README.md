@@ -161,7 +161,13 @@ Omarchy's own background renderer shows one image on every screen. The [companio
 
 ## Install
 
-The dashboard is in 0.3.0, which isn't released yet; the latest release, 0.2.0, still has the old window. Until 0.3.0 is out, build the package from a clone:
+```sh
+sudo pacman -U https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst
+```
+
+That installs the latest release and pulls its dependencies from the Arch repos. An AUR package is planned.
+
+To build from a clone instead, install what the build needs, then run `bin/install`, which builds the app, packages it with `makepkg`, and installs the package (it asks for your password). Run it again after a `git pull` to update.
 
 ```sh
 sudo pacman -S --needed base-devel git qt6-base qt6-declarative
@@ -169,8 +175,6 @@ git clone https://github.com/lutzlstein/oma-easel.git
 cd oma-easel
 bin/install
 ```
-
-The first line installs what the build needs. `bin/install` then builds the app, packages it with `makepkg`, and installs the package along with its other dependencies from the Arch repos (it asks for your password). Run it again after a `git pull` to update. An AUR package is planned.
 
 To generate, either sign in to Codex once with `codex login` (it uses your ChatGPT plan, no API key needed), or add an OpenAI or Gemini API key in **Settings** (Ctrl+,). See [Backends](#backends).
 
