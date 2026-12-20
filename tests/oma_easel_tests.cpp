@@ -1361,6 +1361,17 @@ private slots:
         QCOMPARE(findItem(quick->contentItem(), "image-file")->property("text").toString(), QString("candidate-1.png"));
         QVERIFY(findItem(quick->contentItem(), "attribution")->isVisible());
         window->setProperty("inspect", false);
+        // "+ Selected" and the Details star change the lists, not the
+        // buttons' own checked state.
+        for (const auto &[name, list] : {std::pair{"add-selected-reference", "refs"}, std::pair{"details-star", "favorites"}}) {
+            QQuickItem *button = findItem(quick->contentItem(), name);
+            QVERIFY(button);
+            QTRY_VERIFY(button->isVisible() && button->width() > 0);
+            QVERIFY(QMetaObject::invokeMethod(button, "click"));
+            QTRY_COMPARE(window->property(list).toList(), (QVariantList{1}));
+            QVERIFY(QMetaObject::invokeMethod(button, "click"));
+            QTRY_COMPARE(window->property(list).toList(), QVariantList{});
+        }
         window->setProperty("filter", 0);
         // Even from the Image view: dragging brings the displays back.
         window->setProperty("view", 1);
