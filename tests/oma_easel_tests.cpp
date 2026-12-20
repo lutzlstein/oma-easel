@@ -1515,6 +1515,68 @@ private slots:
         QCOMPARE(window->property("refs").toList().size(), refsBefore + 1);
     }
 
+    void setsAndTheirBackgroundsAreDeleted()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QDir().mkpath(paths.userBackgrounds + "/nord");
+        const QString shipped = paths.stockThemes + "/nord/backgrounds/1-lake.png";
+        const QString added = paths.userBackgrounds + "/nord/2-dune.png";
+        QVERIFY(image.save(shipped));
+        QVERIFY(image.save(added));
+        const QString url = QUrl::fromLocalFile(QFileInfo(added).canonicalFilePath()).toString();
+        auto saveSets = [&] {
+            QJsonArray records;
+            for (const QString &name : {"Dune", "Other"})
+                records.append(QJsonObject{{"name", name}, {"theme", "nord"}, {"background", url},
+                                           {"displays", QJsonObject{{"DP-3", url}}}});
+            write(paths.data + "/sets.json", QJsonDocument(records).toJson());
+        };
+        auto setNames = [&] {
+            QFile store(paths.data + "/sets.json");
+            store.open(QIODevice::ReadOnly);
+            QStringList names;
+            for (const QJsonValue &v : QJsonDocument::fromJson(store.readAll()).array())
+                names << v.toObject().value("name").toString();
+            return names;
+        };
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        saveSets();
+
+        // Forgetting a set leaves its images.
+        QVariantMap result = desktop.deleteSet("nord", "Dune", false);
+        QVERIFY(result.value("ok").toBool());
+        QCOMPARE(setNames(), QStringList{"Other"});
+        QVERIFY(QFileInfo::exists(added));
+        // With its images, they go too, and so does every set showing them.
+        saveSets();
+        result = desktop.deleteSet("nord", "Dune", true);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{});
+        QCOMPARE(result.value("sets").toList().size(), 2);
+        // A background shipped with the theme is never deleted.
+        QVERIFY(!desktop.deleteBackground(QUrl::fromLocalFile(shipped).toString()).value("ok").toBool());
+        QVERIFY(QFileInfo::exists(shipped));
+        // Deleting a background drops the sets that show it.
+        QVERIFY(image.save(added));
+        saveSets();
+        result = desktop.deleteBackground(url);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{});
+        qunsetenv("XDG_DATA_HOME");
+    }
+
     void dashboardDoubleClickedSetStagesWholeSet()
     {
         QTemporaryDir dir;

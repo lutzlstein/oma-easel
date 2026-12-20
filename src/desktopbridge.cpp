@@ -279,6 +279,95 @@ QVariantMap DesktopBridge::trash(const QString &image) {
     return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}};
 }
 
+QVariantList DesktopBridge::dropSets(const std::function<bool(const QJsonObject &)> &match) const {
+    QFile store(m_paths.data + "/sets.json");
+    if (!store.open(QIODevice::ReadOnly))
+        return {};
+    QJsonArray records = QJsonDocument::fromJson(store.readAll()).array();
+    store.close();
+    QVariantList dropped;
+    for (int i = records.size() - 1; i >= 0; --i) {
+        const QJsonObject record = records.at(i).toObject();
+        if (!match(record))
+            continue;
+        dropped.prepend(QVariantMap{{"name", record.value("name").toString()}, {"theme", record.value("theme").toString()}});
+        records.removeAt(i);
+    }
+    if (dropped.isEmpty())
+        return {};
+    QSaveFile out(store.fileName());
+    if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(records).toJson()) < 0 || !out.commit())
+        return {};
+    return dropped;
+}
+
+QVariantMap DesktopBridge::deleteBackground(const QString &image) {
+    auto failed = [](const QString &message) { return QVariantMap{{"ok", false}, {"message", message}}; };
+    const QString path = canonical(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
+    const QString root = canonical(m_paths.userBackgrounds) + "/";
+    if (!path.startsWith(root) || !QFileInfo(path).isFile())
+        return failed(tr("Only backgrounds added to a theme can be deleted; the ones it shipped with are locked."));
+    const QStringList parts = path.mid(root.size()).split('/');
+    const QString theme = parts.value(0);
+    QString error;
+    // An Oma Easel export takes its master, record and versions along.
+    // Like Library::remove, it is deleted where there is no trash.
+    QString exported;
+    if (parts.size() == 2) {
+        const auto added = Library(m_paths).addedBackgrounds(theme);
+        for (auto it = added.begin(); it != added.end(); ++it)
+            if (canonical(it.key()) == path)
+                exported = it.key();
+    }
+    if (!exported.isEmpty() ? !Library(m_paths).remove(exported, theme, &error) : !(QFile::moveToTrash(path) || QFile::remove(path)))
+        return failed(error.isEmpty() ? tr("Could not move %1 to the trash.").arg(shortName(path)) : error);
+    // Sets that showed it are gone with it.
+    const QString url = QUrl::fromLocalFile(path).toString();
+    const QVariantList sets = dropSets([&](const QJsonObject &record) {
+        if (canonical(QUrl(record.value("background").toString()).toLocalFile()) == path)
+            return true;
+        for (const QJsonValue &shown : record.value("displays").toObject())
+            if (canonical(QUrl(shown.toString()).toLocalFile()) == path || shown.toString() == url)
+                return true;
+        return false;
+    });
+    return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}, {"sets", sets}};
+}
+
+QVariantMap DesktopBridge::deleteSet(const QString &theme, const QString &name, bool images) {
+    QStringList files;
+    const QVariantList sets = dropSets([&](const QJsonObject &record) {
+        if (record.value("name").toString() != name || record.value("theme").toString() != theme)
+            return false;
+        files << record.value("background").toString();
+        for (const QJsonValue &shown : record.value("displays").toObject())
+            files << shown.toString();
+        return true;
+    });
+    if (sets.isEmpty())
+        return {{"ok", false}, {"message", tr("Could not delete the set %1.").arg(name)}};
+    files.removeDuplicates();
+    int moved = 0;
+    QVariantList dropped = sets;
+    if (images)
+        for (const QString &file : files) {
+            const QString path = canonical(QUrl(file).toLocalFile());
+            // A version goes with its background.
+            if (!QFileInfo(path).isFile())
+                continue;
+            const QVariantMap result = deleteBackground(file);
+            if (result.value("ok").toBool()) {
+                moved++;
+                dropped += result.value("sets").toList();
+            }
+        }
+    return {{"ok", true},
+            {"message", images ? tr("Deleted the set %1 and moved %2 to the trash.")
+                                     .arg(name, moved == 1 ? tr("its image") : tr("%1 images").arg(moved))
+                               : tr("Deleted the set %1; its images stay in %2's backgrounds.").arg(name, theme)},
+            {"sets", dropped}};
+}
+
 void DesktopBridge::copyText(const QString &text) const {
     QGuiApplication::clipboard()->setText(text);
 }

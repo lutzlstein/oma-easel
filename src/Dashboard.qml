@@ -688,15 +688,38 @@ ApplicationWindow {
     function canTrash(i) {
         return live && (kind(i) === "generated" || kind(i) === "imported");
     }
-    readonly property bool trashable: canTrash(selected)
+    // Backgrounds added to a theme (not shipped with it) can go too, but
+    // only once confirmed: saved sets that show them go with them.
+    function canDelete(i) {
+        return live && kind(i) === "theme";
+    }
+    readonly property bool trashable: canTrash(selected) || canDelete(selected)
     // What Trash acts on: the picked images, or else the selected one.
     readonly property var trashTargets: picked.length ? picked : selected >= 0 ? [selected] : []
-    readonly property bool canTrashTargets: trashTargets.some(i => canTrash(i) && !staged.includes(i) && !applied.includes(i))
-    function trashSelected() {
-        trashImages(trashTargets);
+    readonly property bool canTrashTargets: trashTargets.some(i => (canTrash(i) || canDelete(i)) && !staged.includes(i) && !applied.includes(i))
+    function setsWith(list) {
+        return sets.filter(s => s.items.some(i => list.includes(i)));
     }
-    function trashImages(list) {
-        if (list.length === 1 && !canTrash(list[0])) {
+    function trashSelected() {
+        const list = trashTargets.slice();
+        const theme = list.filter(i => canDelete(i) && !staged.includes(i) && !applied.includes(i));
+        if (!theme.length) {
+            trashImages(list);
+            return;
+        }
+        const using = setsWith(theme);
+        askDelete((theme.length === 1 ? "Delete " + label(theme[0]) + "?" : "Delete " + theme.length + " theme backgrounds?"),
+                  (theme.length === 1 ? "It was added to " + (origin(theme[0]) || "a theme") : "They were added to a theme")
+                  + " and will move to the trash" + (using.length ? ", and " + (using.length === 1 ? "the set " + using[0].name + " goes" : using.length + " saved sets go") + " with " + (theme.length === 1 ? "it." : "them.") : ".")
+                  + (list.length > theme.length ? " The other selected images go to the trash too." : ""),
+                  false, () => trashImages(list, true));
+    }
+    // Drops sets the desktop forgot, as {name, theme}.
+    function forgetSets(gone) {
+        sets = sets.filter(s => !gone.some(g => g.name === s.name && g.theme === s.theme));
+    }
+    function trashImages(list, confirmed) {
+        if (list.length === 1 && !canTrash(list[0]) && !(confirmed && canDelete(list[0]))) {
             notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
             return;
         }
@@ -706,21 +729,28 @@ ApplicationWindow {
         }
         let gone = [], kept = 0, failed = "";
         for (const i of list) {
-            if (!canTrash(i) || staged.includes(i) || applied.includes(i)) {
+            const deletable = confirmed && canDelete(i);
+            if (!(canTrash(i) || deletable) || staged.includes(i) || applied.includes(i)) {
                 kept++;
                 continue;
             }
-            const result = desktop.trash(pics[i]);
-            if (result.ok)
+            const result = deletable ? desktop.deleteBackground(pics[i]) : desktop.trash(pics[i]);
+            if (result.ok) {
                 gone.push(i);
-            else
+                if (result.sets)
+                    forgetSets(result.sets);
+            } else {
                 failed = result.message;
+            }
         }
         if (list.length === 1)
             notify(failed || "Moved " + label(list[0]) + " to the trash");
         else
             notify(failed || ["Moved " + gone.length + (gone.length === 1 ? " image" : " images") + " to the trash",
                               kept ? kept + " locked or on the desktop stayed" : ""].filter(t => t).join(" · "));
+        forgetImages(gone);
+    }
+    function forgetImages(gone) {
         if (!gone.length)
             return;
         // The selection moves on to the next image that stays.
@@ -736,6 +766,33 @@ ApplicationWindow {
         results = results.filter(i => !gone.includes(i));
         cells = cells.filter(c => !gone.includes(c.art));
         picked = picked.filter(i => !gone.includes(i));
+    }
+    // Deleting a saved set, once confirmed; its images can go with it.
+    function deleteSet(set) {
+        const own = [...new Set(set.items)].filter(i => canDelete(i));
+        askDelete("Delete the set " + set.name + "?",
+                  "The set is forgotten" + (own.length ? "; its images stay in " + set.theme + "'s backgrounds unless you tick the box." : "."),
+                  own.length > 0, withImages => {
+            const onDesktop = withImages && own.some(i => staged.includes(i) || applied.includes(i));
+            if (onDesktop) {
+                notify("Its images are on the desktop; apply something else first");
+                return;
+            }
+            const result = desktop.deleteSet(set.theme, set.name, withImages);
+            notify(result.message);
+            if (!result.ok)
+                return;
+            forgetSets(result.sets);
+            if (withImages)
+                forgetImages(own);
+        });
+    }
+    function askDelete(title, body, offerImages, run) {
+        confirmDelete.title = title;
+        confirmDelete.body = body;
+        confirmDelete.offerImages = offerImages;
+        confirmDelete.run = run;
+        confirmDelete.open();
     }
     // Every action, for the command palette: [name, keys, run].
     readonly property var actions: [
@@ -2510,6 +2567,30 @@ ApplicationWindow {
                                                                   : filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
                                                 }
                                             }
+                                            // A saved set's Delete, in the corner, asks first.
+                                            Rectangle {
+                                                objectName: "delete-set-" + (filter === 3 ? modelData.name : "")
+                                                visible: filter === 3 && live && (touch.containsMouse || removeSet.containsMouse)
+                                                anchors.top: parent.top
+                                                anchors.right: parent.right
+                                                anchors.margins: 6
+                                                width: deleteLabel.implicitWidth + 12
+                                                height: 20
+                                                color: removeSet.containsMouse ? ink : "#c0000000"
+                                                Txt {
+                                                    id: deleteLabel
+                                                    anchors.centerIn: parent
+                                                    text: "Delete"
+                                                    color: removeSet.containsMouse ? bg : "#e8e8e8"
+                                                }
+                                                MouseArea {
+                                                    id: removeSet
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: deleteSet(modelData)
+                                                }
+                                            }
                                             // A check in the corner picks it, for Trash.
                                             Rectangle {
                                                 objectName: "pick-" + imageIndex
@@ -2804,6 +2885,47 @@ ApplicationWindow {
                 applyAfterSave = false;
                 if (set)
                     applyStaged();
+            }
+        }
+    }
+    // Asks before anything a set depends on is deleted.
+    Dialog {
+        id: confirmDelete
+        objectName: "confirm-delete"
+        property string body: ""
+        property bool offerImages: false
+        property var run: null
+        anchors.centerIn: parent
+        width: Math.min(win.width - 40, 460)
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: bg
+            border.color: ink
+        }
+        onAboutToShow: {
+            alsoImages.checked = false;
+            standardButton(Dialog.Ok).text = "Delete";
+        }
+        onAccepted: {
+            if (run)
+                run(alsoImages.checked);
+            run = null;
+        }
+        onRejected: run = null
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            Txt {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: confirmDelete.body
+            }
+            CheckBox {
+                id: alsoImages
+                visible: confirmDelete.offerImages
+                text: "Also move its images to the trash"
             }
         }
     }
