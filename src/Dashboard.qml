@@ -2235,6 +2235,7 @@ ApplicationWindow {
                             text: picked.length + " selected"
                             color: highlight
                             font.bold: true
+                            leftPadding: 12
                             rightPadding: 4
                         }
                         Btn {
@@ -2421,9 +2422,9 @@ ApplicationWindow {
                                                     visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
                                                     x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
                                                     y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
-                                                    ToolTip.visible: touch.containsMouse
-                                                    ToolTip.delay: 600
-                                                    ToolTip.text: "Shipped with the theme · locked"
+                                                    id: lock
+                                                    readonly property bool hovered: visible && touch.containsMouse && touch.mouseX >= x && touch.mouseX <= x + width
+                                                                                    && touch.mouseY >= y && touch.mouseY <= y + height
                                                 }
                                                 MouseArea {
                                                     id: touch
@@ -2503,7 +2504,10 @@ ApplicationWindow {
                                                             assign(imageIndex, target);
                                                     }
                                                     ToolTip.visible: containsMouse && !thumb.Drag.active
-                                                    ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
+                                                    // One tooltip is shared by every item, so the padlock's
+                                                    // words come from here, and only over the padlock.
+                                                    ToolTip.text: lock.hovered ? "Shipped with the theme · locked"
+                                                                  : filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
                                                 }
                                             }
                                             // A check in the corner picks it, for Trash.
