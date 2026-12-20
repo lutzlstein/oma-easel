@@ -212,6 +212,8 @@ ApplicationWindow {
     // The library folds down to its header, by hand or while a batch is
     // generating; showing it during generation keeps it until the next one.
     property bool libraryCollapsed: false
+    // The library's height when dragged, or -1 for the default.
+    property real libraryHeight: -1
     property bool keepLibrary: false
     readonly property bool generatingNow: view === 3 && (making ? cells.some(c => c.state === "pending") : pendingGrid)
     readonly property bool libraryAutoHidden: generatingNow && !keepLibrary && !libraryCollapsed && !expanded && !compact
@@ -360,18 +362,17 @@ ApplicationWindow {
     // one for each section, and rows of cells. A section's orphans start a
     // row of their own, faded.
     readonly property int columns: Math.max(1, Math.floor((gallery.width - 4) / 146))
-    readonly property var galleryRows: {
+    // Rows for some groups, `cols` cells wide: a header for each theme (on
+    // All), for Oma Easel and for each section, then rows of cells; a
+    // section's orphans start a row of their own, faded.
+    function rowsFor(list, cols, themeHeaders) {
         let rows = [];
         const chunk = (items, orphan) => {
-            for (let n = 0; n < items.length; n += columns)
-                rows.push({cells: items.slice(n, n + columns), orphan: orphan});
+            for (let n = 0; n < items.length; n += cols)
+                rows.push({cells: items.slice(n, n + cols), orphan: orphan});
         };
-        if (filter === 3) {
-            chunk(sets.filter(set => !set.items.some(i => missing.includes(i))), false);
-            return rows;
-        }
-        for (const g of groups) {
-            if (filter === 0)
+        for (const g of list) {
+            if (themeHeaders)
                 rows.push({header: "theme", theme: g.theme, count: g.count});
             let easelShown = false;
             for (const sec of g.sections) {
@@ -386,11 +387,62 @@ ApplicationWindow {
         }
         return rows;
     }
+    function rowHeight(row) {
+        return row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : row.header ? 32 : 94;
+    }
+    // Wide libraries lay out in columns: a theme to a column on All, else
+    // Original, Added and Oma Easel side by side. Each column takes at least
+    // four thumbnails, and goes to whichever column is shortest.
+    readonly property real blockGap: 22
+    // Blocks to lay out: lists of groups that stay together.
+    readonly property var blocks: filter === 3 ? [] : filter === 0 ? groups.map(g => [g])
+        : groups.length ? ["shipped", "added", "easel"].map(k => [Object.assign({}, groups[0], {
+            sections: groups[0].sections.filter(sec => sec.kind === k)})]).filter(b => b[0].sections.length) : []
+    readonly property int blockCount: Math.min(blocks.length, Math.max(1, Math.floor((gallery.width + blockGap) / (4 * 146 + blockGap))))
+    readonly property real blockWidth: (gallery.width - blockGap * (blockCount - 1)) / Math.max(1, blockCount)
+    readonly property int blockCells: Math.max(1, Math.floor((blockWidth - 4) / 146))
+    readonly property var masonry: {
+        if (blockCount < 2)
+            return null;
+        let cols = Array.from({length: blockCount}, () => ({rows: [], height: 0}));
+        for (const block of blocks) {
+            const rows = rowsFor(block, blockCells, filter === 0);
+            const height = rows.reduce((h, r) => h + rowHeight(r), 0);
+            const shortest = cols.reduce((m, c) => c.height < m.height ? c : m, cols[0]);
+            shortest.rows = shortest.rows.concat(shortest.rows.length ? [{header: "gap"}] : [], rows);
+            shortest.height = shortest.rows.reduce((h, r) => h + rowHeight(r), 0);
+        }
+        return cols.filter(c => c.rows.length);
+    }
+    // What the gallery draws: rows, or one row holding the columns.
+    readonly property var galleryRows: {
+        if (filter === 3) {
+            const shown = sets.filter(set => !set.items.some(i => missing.includes(i)));
+            let rows = [];
+            for (let n = 0; n < shown.length; n += columns)
+                rows.push({cells: shown.slice(n, n + columns), orphan: false});
+            return rows;
+        }
+        return masonry ? [{masonry: masonry}] : rowsFor(groups, columns, filter === 0);
+    }
     function rowOf(i) {
         return galleryRows.findIndex(r => r.cells && r.cells.includes(i));
     }
     // Scrolls the library to an image's row.
     function reveal(i) {
+        if (masonry) {
+            // Its column's rows above it give its place.
+            for (const col of masonry) {
+                const at = col.rows.findIndex(r => r.cells && r.cells.includes(i));
+                if (at < 0)
+                    continue;
+                const y = col.rows.slice(0, at).reduce((h, r) => h + rowHeight(r), 0);
+                if (y < gallery.contentY - gallery.originY || y + 94 > gallery.contentY - gallery.originY + gallery.height)
+                    gallery.contentY = gallery.originY + Math.max(0, Math.min(y - 30, gallery.contentHeight - gallery.height));
+                return;
+            }
+            return;
+        }
         const row = rowOf(i);
         if (row < 0)
             return;
@@ -1244,6 +1296,305 @@ ApplicationWindow {
             width: 10
             height: 7
             color: "#e8e8e8"
+        }
+    }
+    // One row of the library: a header, or a row of thumbnails.
+    component LibraryRow: Item {
+        id: rowItem
+        property var entry: ({})
+        property real cellWidth: 146
+        height: rowHeight(entry)
+        // On All, each theme's name and colors head its backgrounds.
+        RowLayout {
+            visible: rowItem.entry.header === "theme"
+            anchors.fill: parent
+            anchors.leftMargin: 3
+            anchors.topMargin: 6
+            spacing: 6
+            // The theme's name in a box like the theme picker's,
+            // its hues as a bar along the bottom edge.
+            Rectangle {
+                readonly property var hues: dataSet.themes[rowItem.entry.theme] || {}
+                implicitWidth: themeTitle.implicitWidth + 20
+                implicitHeight: 28
+                color: panel
+                border.color: line
+                Txt {
+                    id: themeTitle
+                    x: 10
+                    y: 3
+                    text: (rowItem.entry.theme || "No theme").replace(/-/g, " ")
+                    font.bold: true
+                    color: rowItem.entry.theme === themeName ? highlight : ink
+                }
+                Row {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 4
+                    Repeater {
+                        model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
+                        Rectangle {
+                            width: parent.width / 6
+                            height: 4
+                            color: parent.parent.hues[modelData] || parent.parent.hues["color" + (index + 1)] || line
+                        }
+                    }
+                }
+            }
+            Txt {
+                text: rowItem.entry.count + (rowItem.entry.theme === themeName ? " · active" : "")
+                color: subtle
+            }
+            Item {
+                Layout.fillWidth: true
+            }
+        }
+        // What Oma Easel made heads its sections.
+        RowLayout {
+            visible: rowItem.entry.header === "easel"
+            anchors.fill: parent
+            anchors.leftMargin: 3
+            anchors.topMargin: 6
+            spacing: 6
+            Badge {
+                size: 16
+            }
+            Txt {
+                text: "Oma Easel"
+                font.bold: true
+            }
+            Txt {
+                Layout.fillWidth: true
+                text: (rowItem.entry.count || 0) + ""
+                color: subtle
+            }
+        }
+        // A section: Original, Added, or how long ago Oma Easel
+        // made it. Its orphans are suggested for deletion.
+        RowLayout {
+            objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
+            visible: rowItem.entry.header === "section"
+            anchors.fill: parent
+            anchors.leftMargin: rowItem.entry.kind === "easel" ? 25 : 3
+            anchors.topMargin: 4
+            spacing: 6
+            Txt {
+                text: rowItem.entry.title || ""
+                font.bold: rowItem.entry.kind !== "easel"
+                color: rowItem.entry.kind === "easel" ? ink : subtle
+            }
+            Txt {
+                text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : "")
+                color: subtle
+            }
+            Txt {
+                Layout.fillWidth: true
+                visible: (rowItem.entry.orphans || []).length > 0
+                text: "· " + (rowItem.entry.orphans || []).length + " orphaned · suggested for deletion"
+                color: subtle
+            }
+            Item {
+                Layout.fillWidth: true
+                visible: !(rowItem.entry.orphans || []).length
+            }
+            Btn {
+                objectName: "select-orphans"
+                visible: live && (rowItem.entry.orphans || []).length > 0
+                implicitHeight: 22
+                text: "Select orphans"
+                onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
+            }
+        }
+        Row {
+            visible: !!rowItem.entry.cells
+            Repeater {
+                model: rowItem.entry.cells || []
+                delegate: Item {
+                    width: rowItem.cellWidth
+                    height: 94
+                    property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
+                    readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
+                    Rectangle {
+                        visible: imageIndex >= 0
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        color: isPicked ? Qt.alpha(highlight, .18) : panel
+                        border.color: selected === imageIndex || isPicked ? highlight : "transparent"
+                        border.width: 2
+                        Art {
+                            id: thumb
+                            objectName: "thumb-" + imageIndex
+                            art: imageIndex
+                            // Orphans are faded: suggested for deletion.
+                            opacity: rowItem.entry.orphan && !isPicked ? .6 : 1
+                            x: 4
+                            y: 4
+                            width: parent.width - 8
+                            height: parent.height - 8
+                            fillMode: Image.PreserveAspectFit
+                            Lock {
+                                objectName: "lock-" + imageIndex
+                                visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
+                                x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
+                                y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
+                                id: lock
+                                readonly property bool hovered: visible && touch.containsMouse && touch.mouseX >= x && touch.mouseX <= x + width
+                                                                && touch.mouseY >= y && touch.mouseY <= y + height
+                            }
+                            MouseArea {
+                                id: touch
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                // Dragging carries a copy (ghost) at window level, so the
+                                // thumbnail stays in its cell and the gallery doesn't scroll.
+                                preventStealing: true
+                                property point origin
+                                property bool dragged: false
+                                onPressed: mouse => {
+                                    origin = Qt.point(mouse.x, mouse.y);
+                                    dragged = false;
+                                }
+                                onPositionChanged: mouse => {
+                                    if (!pressed || filter === 3)
+                                        return;
+                                    if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
+                                        return;
+                                    // The displays are the drop targets, so they come into view.
+                                    if (!dragged && !compact) {
+                                        view = 0;
+                                        expanded = false;
+                                    }
+                                    dragged = true;
+                                    const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                    ghost.art = imageIndex;
+                                    ghost.x = p.x - ghost.width / 2;
+                                    ghost.y = p.y - ghost.height / 2;
+                                    ghost.Drag.active = true;
+                                }
+                                onReleased: mouse => {
+                                    // The references take a drop by where it lands, so
+                                    // it can't miss on the way through the controls.
+                                    // Staging or adding a reference can move this cell to another row
+                                    // and end this delegate, so hold on to what comes after.
+                                    const g = ghost, art = imageIndex;
+                                    const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                    if (g.Drag.active && overReferences(p.x, p.y)) {
+                                        g.Drag.cancel();
+                                        addReference(art);
+                                    } else if (g.Drag.active) {
+                                        g.Drag.drop();
+                                    }
+                                    g.Drag.active = false;
+                                }
+                                onCanceled: {
+                                    ghost.Drag.active = false;
+                                    dragged = false;
+                                }
+                                onClicked: mouse => {
+                                    if (dragged)
+                                        return;
+                                    // Ctrl+click picks one more, Shift+click a run.
+                                    if (filter !== 3 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                                        pick(imageIndex, mouse.modifiers);
+                                        return;
+                                    }
+                                    picked = [];
+                                    pickAnchor = imageIndex;
+                                    if (filter === 3) {
+                                        staged = modelData.items.slice();
+                                        if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
+                                            themeIndex = themes.indexOf(modelData.theme);
+                                        view = 0;
+                                    } else {
+                                        choose(imageIndex);
+                                        view = 1;
+                                    }
+                                    expanded = false;
+                                    page = 0;
+                                }
+                                // A set's first click already staged all of it; the second
+                                // click must not put its first image on the selected display.
+                                onDoubleClicked: {
+                                    if (filter !== 3)
+                                        assign(imageIndex, target);
+                                }
+                                ToolTip.visible: containsMouse && !thumb.Drag.active
+                                // One tooltip is shared by every item, so the padlock's
+                                // words come from here, and only over the padlock.
+                                ToolTip.text: lock.hovered ? "Shipped with the theme · locked"
+                                              : filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
+                            }
+                        }
+                        // A saved set's Delete, in the corner, asks first.
+                        Rectangle {
+                            objectName: "delete-set-" + (filter === 3 ? modelData.name : "")
+                            visible: filter === 3 && live && (touch.containsMouse || removeSet.containsMouse)
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: 6
+                            width: deleteLabel.implicitWidth + 12
+                            height: 20
+                            color: removeSet.containsMouse ? ink : "#c0000000"
+                            Txt {
+                                id: deleteLabel
+                                anchors.centerIn: parent
+                                text: "Delete"
+                                color: removeSet.containsMouse ? bg : "#e8e8e8"
+                            }
+                            MouseArea {
+                                id: removeSet
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: deleteSet(modelData)
+                            }
+                        }
+                        // A check in the corner picks it, for Trash.
+                        Rectangle {
+                            objectName: "pick-" + imageIndex
+                            visible: filter !== 3 && (isPicked || touch.containsMouse || check.containsMouse || picked.length > 0)
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: 6
+                            width: 18
+                            height: 18
+                            color: isPicked ? highlight : "#c0000000"
+                            border.color: isPicked ? highlight : "#e8e8e8"
+                            border.width: 1
+                            Txt {
+                                anchors.centerIn: parent
+                                visible: isPicked
+                                text: "✓"
+                                color: bg
+                                font.bold: true
+                            }
+                            MouseArea {
+                                id: check
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => pick(imageIndex, mouse.modifiers)
+                            }
+                        }
+                        Rectangle {
+                            visible: filter === 3 || favorites.includes(imageIndex)
+                            anchors.bottom: parent.bottom
+                            anchors.left: parent.left
+                            height: 23
+                            width: caption.width + 10
+                            color: "#cc151515"
+                            Txt {
+                                id: caption
+                                anchors.centerIn: parent
+                                color: "white"
+                                text: typeof modelData === "number" ? "★" : modelData.name
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     component Rule: Rectangle {
@@ -2237,7 +2588,36 @@ ApplicationWindow {
                             onClicked: applyStaged()
                         }
                     }
-                    Rule {}
+                    // The line above the library: drag it to give the library
+                    // more height and the stage less; double-click to reset.
+                    Rule {
+                        objectName: "library-splitter"
+                        z: 2
+                        color: splitter.containsMouse || splitter.pressed ? highlight : line
+                        MouseArea {
+                            id: splitter
+                            enabled: !compact && !expanded && !libraryHidden
+                            anchors.fill: parent
+                            anchors.topMargin: -5
+                            anchors.bottomMargin: -5
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.SizeVerCursor : Qt.ArrowCursor
+                            preventStealing: true
+                            property real startY
+                            property real startHeight
+                            onPressed: mouse => {
+                                startY = mapToItem(win.contentItem, mouse.x, mouse.y).y;
+                                startHeight = gallery.height;
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed)
+                                    return;
+                                const y = mapToItem(win.contentItem, mouse.x, mouse.y).y;
+                                libraryHeight = startHeight + startY - y;
+                            }
+                            onDoubleClicked: libraryHeight = -1
+                        }
+                    }
                     RowLayout {
                         visible: !compact || page === 2
                         Layout.fillWidth: true
@@ -2332,10 +2712,12 @@ ApplicationWindow {
                     }
                     ListView {
                         id: gallery
+                        objectName: "gallery"
                         visible: (!compact || page === 2) && !libraryHidden
                         Layout.fillWidth: true
                         Layout.fillHeight: expanded || compact
-                        Layout.preferredHeight: win.height > 1050 ? 94 * Math.floor(win.height * 0.42 / 94) : win.height < 760 || win.width < 1100 ? 94 : 188
+                        Layout.preferredHeight: libraryHeight >= 0 ? Math.max(94, Math.min(libraryHeight, work.height - 260))
+                                                : win.height > 1050 ? 94 * Math.floor(win.height * 0.42 / 94) : win.height < 760 || win.width < 1100 ? 94 : 188
                         Layout.leftMargin: 14
                         Layout.rightMargin: 14
                         clip: true
@@ -2350,297 +2732,27 @@ ApplicationWindow {
                             color: subtle
                         }
                         delegate: Item {
-                            id: rowItem
-                            readonly property var entry: modelData
                             width: gallery.width
-                            height: entry.header === "section" ? 26 : entry.header === "theme" ? 40 : entry.header ? 32 : gallery.cellHeight
-                            // On All, each theme's name and colors head its backgrounds.
-                            RowLayout {
-                                visible: rowItem.entry.header === "theme"
-                                anchors.fill: parent
-                                anchors.leftMargin: 3
-                                anchors.topMargin: 6
-                                spacing: 6
-                                // The theme's name in a box like the theme picker's,
-                                // its hues as a bar along the bottom edge.
-                                Rectangle {
-                                    readonly property var hues: dataSet.themes[rowItem.entry.theme] || {}
-                                    implicitWidth: themeTitle.implicitWidth + 20
-                                    implicitHeight: 28
-                                    color: panel
-                                    border.color: line
-                                    Txt {
-                                        id: themeTitle
-                                        x: 10
-                                        y: 3
-                                        text: (rowItem.entry.theme || "No theme").replace(/-/g, " ")
-                                        font.bold: true
-                                        color: rowItem.entry.theme === themeName ? highlight : ink
-                                    }
-                                    Row {
-                                        anchors.left: parent.left
-                                        anchors.right: parent.right
-                                        anchors.bottom: parent.bottom
-                                        height: 4
-                                        Repeater {
-                                            model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
-                                            Rectangle {
-                                                width: parent.width / 6
-                                                height: 4
-                                                color: parent.parent.hues[modelData] || parent.parent.hues["color" + (index + 1)] || line
-                                            }
-                                        }
-                                    }
-                                }
-                                Txt {
-                                    text: rowItem.entry.count + (rowItem.entry.theme === themeName ? " · active" : "")
-                                    color: subtle
-                                }
-                                Item {
-                                    Layout.fillWidth: true
-                                }
+                            height: modelData.masonry ? Math.max(...modelData.masonry.map(c => c.height)) : rowHeight(modelData)
+                            LibraryRow {
+                                visible: !modelData.masonry
+                                entry: modelData.masonry ? ({}) : modelData
+                                width: gallery.width
+                                cellWidth: gallery.cellWidth
                             }
-                            // What Oma Easel made heads its sections.
-                            RowLayout {
-                                visible: rowItem.entry.header === "easel"
-                                anchors.fill: parent
-                                anchors.leftMargin: 3
-                                anchors.topMargin: 6
-                                spacing: 6
-                                Badge {
-                                    size: 16
-                                }
-                                Txt {
-                                    text: "Oma Easel"
-                                    font.bold: true
-                                }
-                                Txt {
-                                    Layout.fillWidth: true
-                                    text: (rowItem.entry.count || 0) + ""
-                                    color: subtle
-                                }
-                            }
-                            // A section: Original, Added, or how long ago Oma Easel
-                            // made it. Its orphans are suggested for deletion.
-                            RowLayout {
-                                objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
-                                visible: rowItem.entry.header === "section"
-                                anchors.fill: parent
-                                anchors.leftMargin: rowItem.entry.kind === "easel" ? 25 : 3
-                                anchors.topMargin: 4
-                                spacing: 6
-                                Txt {
-                                    text: rowItem.entry.title || ""
-                                    font.bold: rowItem.entry.kind !== "easel"
-                                    color: rowItem.entry.kind === "easel" ? ink : subtle
-                                }
-                                Txt {
-                                    text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : "")
-                                    color: subtle
-                                }
-                                Txt {
-                                    Layout.fillWidth: true
-                                    visible: (rowItem.entry.orphans || []).length > 0
-                                    text: "· " + (rowItem.entry.orphans || []).length + " orphaned, not saved to a theme in a set · suggested for deletion"
-                                    color: subtle
-                                }
-                                Item {
-                                    Layout.fillWidth: true
-                                    visible: !(rowItem.entry.orphans || []).length
-                                }
-                                Btn {
-                                    objectName: "select-orphans"
-                                    visible: live && (rowItem.entry.orphans || []).length > 0
-                                    implicitHeight: 22
-                                    text: "Select orphans"
-                                    onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
-                                }
-                            }
+                            // Wide: columns of rows.
                             Row {
-                                visible: !!rowItem.entry.cells
+                                spacing: blockGap
                                 Repeater {
-                                    model: rowItem.entry.cells || []
-                                    delegate: Item {
-                                        width: gallery.cellWidth
-                                        height: gallery.cellHeight
-                                        property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
-                                        readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
-                                        Rectangle {
-                                            visible: imageIndex >= 0
-                                            anchors.fill: parent
-                                            anchors.margins: 3
-                                            color: isPicked ? Qt.alpha(highlight, .18) : panel
-                                            border.color: selected === imageIndex || isPicked ? highlight : "transparent"
-                                            border.width: 2
-                                            Art {
-                                                id: thumb
-                                                objectName: "thumb-" + imageIndex
-                                                art: imageIndex
-                                                // Orphans are faded: suggested for deletion.
-                                                opacity: rowItem.entry.orphan && !isPicked ? .6 : 1
-                                                x: 4
-                                                y: 4
-                                                width: parent.width - 8
-                                                height: parent.height - 8
-                                                fillMode: Image.PreserveAspectFit
-                                                Lock {
-                                                    objectName: "lock-" + imageIndex
-                                                    visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
-                                                    x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
-                                                    y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
-                                                    id: lock
-                                                    readonly property bool hovered: visible && touch.containsMouse && touch.mouseX >= x && touch.mouseX <= x + width
-                                                                                    && touch.mouseY >= y && touch.mouseY <= y + height
-                                                }
-                                                MouseArea {
-                                                    id: touch
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    // Dragging carries a copy (ghost) at window level, so the
-                                                    // thumbnail stays in its cell and the gallery doesn't scroll.
-                                                    preventStealing: true
-                                                    property point origin
-                                                    property bool dragged: false
-                                                    onPressed: mouse => {
-                                                        origin = Qt.point(mouse.x, mouse.y);
-                                                        dragged = false;
-                                                    }
-                                                    onPositionChanged: mouse => {
-                                                        if (!pressed || filter === 3)
-                                                            return;
-                                                        if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
-                                                            return;
-                                                        // The displays are the drop targets, so they come into view.
-                                                        if (!dragged && !compact) {
-                                                            view = 0;
-                                                            expanded = false;
-                                                        }
-                                                        dragged = true;
-                                                        const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                                        ghost.art = imageIndex;
-                                                        ghost.x = p.x - ghost.width / 2;
-                                                        ghost.y = p.y - ghost.height / 2;
-                                                        ghost.Drag.active = true;
-                                                    }
-                                                    onReleased: mouse => {
-                                                        // The references take a drop by where it lands, so
-                                                        // it can't miss on the way through the controls.
-                                                        // Staging or adding a reference can move this cell to another row
-                                                        // and end this delegate, so hold on to what comes after.
-                                                        const g = ghost, art = imageIndex;
-                                                        const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                                        if (g.Drag.active && overReferences(p.x, p.y)) {
-                                                            g.Drag.cancel();
-                                                            addReference(art);
-                                                        } else if (g.Drag.active) {
-                                                            g.Drag.drop();
-                                                        }
-                                                        g.Drag.active = false;
-                                                    }
-                                                    onCanceled: {
-                                                        ghost.Drag.active = false;
-                                                        dragged = false;
-                                                    }
-                                                    onClicked: mouse => {
-                                                        if (dragged)
-                                                            return;
-                                                        // Ctrl+click picks one more, Shift+click a run.
-                                                        if (filter !== 3 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
-                                                            pick(imageIndex, mouse.modifiers);
-                                                            return;
-                                                        }
-                                                        picked = [];
-                                                        pickAnchor = imageIndex;
-                                                        if (filter === 3) {
-                                                            staged = modelData.items.slice();
-                                                            if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
-                                                                themeIndex = themes.indexOf(modelData.theme);
-                                                            view = 0;
-                                                        } else {
-                                                            choose(imageIndex);
-                                                            view = 1;
-                                                        }
-                                                        expanded = false;
-                                                        page = 0;
-                                                    }
-                                                    // A set's first click already staged all of it; the second
-                                                    // click must not put its first image on the selected display.
-                                                    onDoubleClicked: {
-                                                        if (filter !== 3)
-                                                            assign(imageIndex, target);
-                                                    }
-                                                    ToolTip.visible: containsMouse && !thumb.Drag.active
-                                                    // One tooltip is shared by every item, so the padlock's
-                                                    // words come from here, and only over the padlock.
-                                                    ToolTip.text: lock.hovered ? "Shipped with the theme · locked"
-                                                                  : filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
-                                                }
-                                            }
-                                            // A saved set's Delete, in the corner, asks first.
-                                            Rectangle {
-                                                objectName: "delete-set-" + (filter === 3 ? modelData.name : "")
-                                                visible: filter === 3 && live && (touch.containsMouse || removeSet.containsMouse)
-                                                anchors.top: parent.top
-                                                anchors.right: parent.right
-                                                anchors.margins: 6
-                                                width: deleteLabel.implicitWidth + 12
-                                                height: 20
-                                                color: removeSet.containsMouse ? ink : "#c0000000"
-                                                Txt {
-                                                    id: deleteLabel
-                                                    anchors.centerIn: parent
-                                                    text: "Delete"
-                                                    color: removeSet.containsMouse ? bg : "#e8e8e8"
-                                                }
-                                                MouseArea {
-                                                    id: removeSet
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: deleteSet(modelData)
-                                                }
-                                            }
-                                            // A check in the corner picks it, for Trash.
-                                            Rectangle {
-                                                objectName: "pick-" + imageIndex
-                                                visible: filter !== 3 && (isPicked || touch.containsMouse || check.containsMouse || picked.length > 0)
-                                                anchors.top: parent.top
-                                                anchors.right: parent.right
-                                                anchors.margins: 6
-                                                width: 18
-                                                height: 18
-                                                color: isPicked ? highlight : "#c0000000"
-                                                border.color: isPicked ? highlight : "#e8e8e8"
-                                                border.width: 1
-                                                Txt {
-                                                    anchors.centerIn: parent
-                                                    visible: isPicked
-                                                    text: "✓"
-                                                    color: bg
-                                                    font.bold: true
-                                                }
-                                                MouseArea {
-                                                    id: check
-                                                    anchors.fill: parent
-                                                    anchors.margins: -4
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: mouse => pick(imageIndex, mouse.modifiers)
-                                                }
-                                            }
-                                            Rectangle {
-                                                visible: filter === 3 || favorites.includes(imageIndex)
-                                                anchors.bottom: parent.bottom
-                                                anchors.left: parent.left
-                                                height: 23
-                                                width: caption.width + 10
-                                                color: "#cc151515"
-                                                Txt {
-                                                    id: caption
-                                                    anchors.centerIn: parent
-                                                    color: "white"
-                                                    text: typeof modelData === "number" ? "★" : modelData.name
-                                                }
+                                    model: modelData.masonry || []
+                                    Column {
+                                        width: blockWidth
+                                        Repeater {
+                                            model: modelData.rows
+                                            LibraryRow {
+                                                entry: modelData
+                                                width: blockWidth
+                                                cellWidth: blockWidth / blockCells
                                             }
                                         }
                                     }
