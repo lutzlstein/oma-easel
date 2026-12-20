@@ -265,11 +265,86 @@ ApplicationWindow {
     property int relationship: 0
     property string message: ""
     property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
-    // On the Theme tab the backgrounds the theme shipped with come first.
-    readonly property var shippedFirst: filter === 1 ? matching.filter(i => kind(i) === "shipped") : []
-    property var library: filter === 1 ? shippedFirst.concat(matching.filter(i => kind(i) !== "shipped")) : matching
-    // What the gallery draws: saved sets, or the library.
-    readonly property var galleryCells: filter === 3 ? sets : library
+    // Library candidates that went into a theme, by URL: saved in a set,
+    // or applied, which saves one first.
+    property var chosen: (dataSet.chosen || []).reduce((m, u) => (m[u] = true, m), {})
+    // A generated candidate nobody chose: not in a theme's set, and not in
+    // play (the batch on screen, staged, on the desktop or a reference).
+    // Orphans bloat the library, so they sit in a row of their own that
+    // suggests deleting them.
+    function orphaned(i) {
+        return kind(i) === "generated" && !chosen[pics[i]] && !results.includes(i) && !staged.includes(i) && !applied.includes(i) && !refs.includes(i);
+    }
+    // Backgrounds the theme shipped with come first.
+    function ordered(items) {
+        return items.filter(i => kind(i) === "shipped").concat(items.filter(i => kind(i) !== "shipped"));
+    }
+    // The library in groups: on All one per theme, the active theme first;
+    // elsewhere one. Each ends with its orphans. {theme, items, orphans}
+    readonly property var groups: {
+        if (filter === 3)
+            return [];
+        const byTheme = filter === 0;
+        let names = byTheme ? [...new Set(matching.map(i => origin(i) || ""))] : [""];
+        names.sort((a, b) => (b === themeName) - (a === themeName) || a.localeCompare(b));
+        return names.map(name => {
+            const mine = byTheme ? matching.filter(i => (origin(i) || "") === name) : matching;
+            return {
+                theme: name,
+                items: ordered(mine.filter(i => !orphaned(i))),
+                orphans: mine.filter(i => orphaned(i))
+            };
+        });
+    }
+    property var library: groups.reduce((all, g) => all.concat(g.items, g.orphans), [])
+    readonly property var orphans: groups.reduce((all, g) => all.concat(g.orphans), [])
+    // Images picked for a bulk action (Ctrl+click, Shift+click, or the
+    // check in a thumbnail's corner), and where a Shift+click range starts.
+    property var picked: []
+    property int pickAnchor: -1
+    function pick(i, modifiers) {
+        if ((modifiers & Qt.ShiftModifier) && pickAnchor >= 0 && library.includes(pickAnchor)) {
+            const a = library.indexOf(pickAnchor), b = library.indexOf(i);
+            const range = library.slice(Math.min(a, b), Math.max(a, b) + 1);
+            picked = [...new Set(picked.concat(range))];
+            return;
+        }
+        picked = listToggle(picked, i);
+        pickAnchor = i;
+    }
+    // What the gallery draws, row by row: a header for each theme on All,
+    // one for each group's orphans, and rows of cells.
+    readonly property int columns: Math.max(1, Math.floor((gallery.width - 4) / 146))
+    readonly property var galleryRows: {
+        let rows = [];
+        const chunk = (items, orphan) => {
+            for (let n = 0; n < items.length; n += columns)
+                rows.push({cells: items.slice(n, n + columns), orphan: orphan});
+        };
+        if (filter === 3) {
+            chunk(sets, false);
+            return rows;
+        }
+        for (const g of groups) {
+            if (filter === 0)
+                rows.push({header: "theme", theme: g.theme, count: g.items.length + g.orphans.length});
+            chunk(g.items, false);
+            if (g.orphans.length) {
+                rows.push({header: "orphans", theme: g.theme, items: g.orphans});
+                chunk(g.orphans, true);
+            }
+        }
+        return rows;
+    }
+    function rowOf(i) {
+        return galleryRows.findIndex(r => r.cells && r.cells.includes(i));
+    }
+    // Scrolls the library to an image's row.
+    function reveal(i) {
+        const row = rowOf(i);
+        if (row >= 0)
+            gallery.positionViewAtIndex(row, ListView.Contain);
+    }
     // An image's human-readable name: the one it was given, or one read
     // from its file name ("7-golden-canyons.webp" is "Golden canyons").
     function label(i) {
@@ -562,26 +637,57 @@ ApplicationWindow {
         applied = staged.slice();
         notify("Applied in preview only");
     }
-    readonly property bool trashable: live && (kind(selected) === "generated" || kind(selected) === "imported")
+    function canTrash(i) {
+        return live && (kind(i) === "generated" || kind(i) === "imported");
+    }
+    readonly property bool trashable: canTrash(selected)
+    // What Trash acts on: the picked images, or else the selected one.
+    readonly property var trashTargets: picked.length ? picked : selected >= 0 ? [selected] : []
+    readonly property bool canTrashTargets: trashTargets.some(i => canTrash(i) && !staged.includes(i) && !applied.includes(i))
     function trashSelected() {
-        if (!trashable) {
-            notify(kind(selected) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
+        trashImages(trashTargets);
+    }
+    function trashImages(list) {
+        if (list.length === 1 && !canTrash(list[0])) {
+            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
             return;
         }
-        if (staged.includes(selected) || applied.includes(selected)) {
+        if (list.length === 1 && (staged.includes(list[0]) || applied.includes(list[0]))) {
             notify("Unstage it first; it is on the desktop");
             return;
         }
-        const result = desktop.trash(pics[selected]);
-        notify(result.message);
-        if (!result.ok)
+        let gone = [], kept = 0, failed = "";
+        for (const i of list) {
+            if (!canTrash(i) || staged.includes(i) || applied.includes(i)) {
+                kept++;
+                continue;
+            }
+            const result = desktop.trash(pics[i]);
+            if (result.ok)
+                gone.push(i);
+            else
+                failed = result.message;
+        }
+        if (list.length === 1)
+            notify(failed || "Moved " + label(list[0]) + " to the trash");
+        else
+            notify(failed || ["Moved " + gone.length + (gone.length === 1 ? " image" : " images") + " to the trash",
+                              kept ? kept + " locked or on the desktop stayed" : ""].filter(t => t).join(" · "));
+        if (!gone.length)
             return;
-        trashed = trashed.concat(selected);
-        refs = refs.filter(i => i !== selected);
-        favorites = favorites.filter(i => i !== selected);
-        results = results.filter(i => i !== selected);
-        cells = cells.filter(c => c.art !== selected);
-        browse(1);
+        // The selection moves on to the next image that stays.
+        if (gone.includes(selected)) {
+            const at = library.indexOf(selected);
+            const next = library.slice(at + 1).concat(library.slice(0, Math.max(0, at))).find(i => !gone.includes(i));
+            if (next !== undefined)
+                choose(next);
+        }
+        trashed = trashed.concat(gone);
+        refs = refs.filter(i => !gone.includes(i));
+        favorites = favorites.filter(i => !gone.includes(i));
+        results = results.filter(i => !gone.includes(i));
+        cells = cells.filter(c => !gone.includes(c.art));
+        picked = picked.filter(i => !gone.includes(i));
     }
     // Every action, for the command palette: [name, keys, run].
     readonly property var actions: [
@@ -631,6 +737,7 @@ ApplicationWindow {
         onActivated: {
             expanded = false;
             inspect = false;
+            picked = [];
             page = 0;
             work.forceActiveFocus();
         }
@@ -645,7 +752,7 @@ ApplicationWindow {
         if (view !== 3)
             view = 1;
         if (filter !== 3)
-            gallery.positionViewAtIndex(galleryCells.indexOf(selected), GridView.Contain);
+            reveal(selected);
         page = 0;
         expanded = false;
     }
@@ -2075,6 +2182,29 @@ ApplicationWindow {
                                 color: panel
                             }
                         }
+                        Txt {
+                            visible: picked.length > 0 && filter !== 3
+                            text: picked.length + " selected"
+                            color: highlight
+                            font.bold: true
+                            rightPadding: 4
+                        }
+                        Btn {
+                            visible: picked.length > 0 && filter !== 3
+                            text: "Clear"
+                            onClicked: picked = []
+                        }
+                        Btn {
+                            objectName: "library-trash"
+                            visible: filter !== 3 && live
+                            text: picked.length ? "Trash " + picked.length : "Trash"
+                            enabled: canTrashTargets
+                            onClicked: trashSelected()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: picked.length ? "Move the selected images to the trash · Shift+Delete"
+                                                        : "Move " + label(selected) + " to the trash · Shift+Delete. Ctrl+click or Shift+click to select several"
+                        }
                         Btn {
                             text: work.width < 800 ? "+" : "Import"
                             onClicked: picker.open()
@@ -2085,7 +2215,7 @@ ApplicationWindow {
                             onClicked: expanded = !expanded
                         }
                     }
-                    GridView {
+                    ListView {
                         id: gallery
                         visible: (!compact || page === 2) && !libraryHidden
                         Layout.fillWidth: true
@@ -2094,9 +2224,9 @@ ApplicationWindow {
                         Layout.leftMargin: 14
                         Layout.rightMargin: 14
                         clip: true
-                        cellWidth: width / Math.max(1, Math.floor(width / 146))
-                        cellHeight: 94
-                        model: galleryCells
+                        readonly property real cellWidth: width / columns
+                        readonly property real cellHeight: 94
+                        model: galleryRows
                         ScrollBar.vertical: SquareBar {}
                         Txt {
                             anchors.centerIn: parent
@@ -2105,117 +2235,227 @@ ApplicationWindow {
                             color: subtle
                         }
                         delegate: Item {
-                            width: gallery.cellWidth
-                            height: gallery.cellHeight
-                            property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
-                            Rectangle {
-                                visible: imageIndex >= 0
+                            id: rowItem
+                            readonly property var entry: modelData
+                            width: gallery.width
+                            height: entry.header ? 30 : gallery.cellHeight
+                            // On All, each theme's name and colors head its backgrounds.
+                            RowLayout {
+                                visible: rowItem.entry.header === "theme"
                                 anchors.fill: parent
-                                anchors.margins: 3
-                                color: panel
-                                border.color: selected === imageIndex ? highlight : "transparent"
-                                border.width: 2
-                                Art {
-                                    id: thumb
-                                    objectName: "thumb-" + imageIndex
-                                    art: imageIndex
-                                    x: 4
-                                    y: 4
-                                    width: parent.width - 8
-                                    height: parent.height - 8
-                                    fillMode: Image.PreserveAspectFit
-                                    Lock {
-                                        objectName: "lock-" + imageIndex
-                                        visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
-                                        x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
-                                        y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
-                                        ToolTip.visible: touch.containsMouse
-                                        ToolTip.delay: 600
-                                        ToolTip.text: "Shipped with the theme · locked"
-                                    }
-                                    MouseArea {
-                                        id: touch
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        // Dragging carries a copy (ghost) at window level, so the
-                                        // thumbnail stays in its cell and the gallery doesn't scroll.
-                                        preventStealing: true
-                                        property point origin
-                                        property bool dragged: false
-                                        onPressed: mouse => {
-                                            origin = Qt.point(mouse.x, mouse.y);
-                                            dragged = false;
-                                        }
-                                        onPositionChanged: mouse => {
-                                            if (!pressed || filter === 3)
-                                                return;
-                                            if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
-                                                return;
-                                            // The displays are the drop targets, so they come into view.
-                                            if (!dragged && !compact) {
-                                                view = 0;
-                                                expanded = false;
-                                            }
-                                            dragged = true;
-                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                            ghost.art = imageIndex;
-                                            ghost.x = p.x - ghost.width / 2;
-                                            ghost.y = p.y - ghost.height / 2;
-                                            ghost.Drag.active = true;
-                                        }
-                                        onReleased: mouse => {
-                                            // The references take a drop by where it lands, so
-                                            // it can't miss on the way through the controls.
-                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                            if (ghost.Drag.active && overReferences(p.x, p.y)) {
-                                                ghost.Drag.cancel();
-                                                addReference(imageIndex);
-                                            } else if (ghost.Drag.active) {
-                                                ghost.Drag.drop();
-                                            }
-                                            ghost.Drag.active = false;
-                                        }
-                                        onCanceled: {
-                                            ghost.Drag.active = false;
-                                            dragged = false;
-                                        }
-                                        onClicked: {
-                                            if (dragged)
-                                                return;
-                                            if (filter === 3) {
-                                                staged = modelData.items.slice();
-                                                if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
-                                                    themeIndex = themes.indexOf(modelData.theme);
-                                                view = 0;
-                                            } else {
-                                                choose(imageIndex);
-                                                view = 1;
-                                            }
-                                            expanded = false;
-                                            page = 0;
-                                        }
-                                        // A set's first click already staged all of it; the second
-                                        // click must not put its first image on the selected display.
-                                        onDoubleClicked: {
-                                            if (filter !== 3)
-                                                assign(imageIndex, target);
-                                        }
-                                        ToolTip.visible: containsMouse && !thumb.Drag.active
-                                        ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
+                                anchors.leftMargin: 3
+                                anchors.topMargin: 6
+                                spacing: 6
+                                Repeater {
+                                    model: rowItem.entry.header === "theme" ? ["background", "foreground", "accent", "color1", "color2", "color4"]
+                                        .map(k => (dataSet.themes[rowItem.entry.theme] || {})[k]).filter(c => c) : []
+                                    Rectangle {
+                                        width: 10
+                                        height: 10
+                                        color: modelData
+                                        border.color: line
+                                        border.width: 1
                                     }
                                 }
-                                Rectangle {
-                                    visible: filter === 3 || favorites.includes(imageIndex)
-                                    anchors.bottom: parent.bottom
-                                    anchors.left: parent.left
-                                    height: 23
-                                    width: caption.width + 10
-                                    color: "#cc151515"
-                                    Txt {
-                                        id: caption
-                                        anchors.centerIn: parent
-                                        color: "white"
-                                        text: typeof modelData === "number" ? "★" : modelData.name
+                                Txt {
+                                    text: rowItem.entry.theme || "No theme"
+                                    font.bold: true
+                                    color: rowItem.entry.theme === themeName ? highlight : ink
+                                }
+                                Txt {
+                                    text: rowItem.entry.count + (rowItem.entry.theme === themeName ? " · active" : "")
+                                    color: subtle
+                                }
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+                            }
+                            // Generated candidates nobody chose, suggested for deletion.
+                            RowLayout {
+                                objectName: rowItem.entry.header === "orphans" ? "orphans-" + (rowItem.entry.theme || "") : ""
+                                visible: rowItem.entry.header === "orphans"
+                                anchors.fill: parent
+                                anchors.leftMargin: 3
+                                anchors.topMargin: 4
+                                spacing: 6
+                                Txt {
+                                    text: "Orphaned · " + (rowItem.entry.items || []).length
+                                    font.bold: true
+                                    color: ink
+                                }
+                                Txt {
+                                    Layout.fillWidth: true
+                                    text: "not saved to a theme in a set · suggested for deletion"
+                                    color: subtle
+                                }
+                                Btn {
+                                    objectName: "select-orphans"
+                                    visible: live
+                                    implicitHeight: 24
+                                    text: "Select all"
+                                    onClicked: picked = [...new Set(picked.concat(rowItem.entry.items))]
+                                }
+                            }
+                            Row {
+                                visible: !!rowItem.entry.cells
+                                Repeater {
+                                    model: rowItem.entry.cells || []
+                                    delegate: Item {
+                                        width: gallery.cellWidth
+                                        height: gallery.cellHeight
+                                        property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
+                                        readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
+                                        Rectangle {
+                                            visible: imageIndex >= 0
+                                            anchors.fill: parent
+                                            anchors.margins: 3
+                                            color: isPicked ? Qt.alpha(highlight, .18) : panel
+                                            border.color: selected === imageIndex || isPicked ? highlight : "transparent"
+                                            border.width: 2
+                                            Art {
+                                                id: thumb
+                                                objectName: "thumb-" + imageIndex
+                                                art: imageIndex
+                                                // Orphans are faded: suggested for deletion.
+                                                opacity: rowItem.entry.orphan && !isPicked ? .6 : 1
+                                                x: 4
+                                                y: 4
+                                                width: parent.width - 8
+                                                height: parent.height - 8
+                                                fillMode: Image.PreserveAspectFit
+                                                Lock {
+                                                    objectName: "lock-" + imageIndex
+                                                    visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
+                                                    x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
+                                                    y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
+                                                    ToolTip.visible: touch.containsMouse
+                                                    ToolTip.delay: 600
+                                                    ToolTip.text: "Shipped with the theme · locked"
+                                                }
+                                                MouseArea {
+                                                    id: touch
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    // Dragging carries a copy (ghost) at window level, so the
+                                                    // thumbnail stays in its cell and the gallery doesn't scroll.
+                                                    preventStealing: true
+                                                    property point origin
+                                                    property bool dragged: false
+                                                    onPressed: mouse => {
+                                                        origin = Qt.point(mouse.x, mouse.y);
+                                                        dragged = false;
+                                                    }
+                                                    onPositionChanged: mouse => {
+                                                        if (!pressed || filter === 3)
+                                                            return;
+                                                        if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
+                                                            return;
+                                                        // The displays are the drop targets, so they come into view.
+                                                        if (!dragged && !compact) {
+                                                            view = 0;
+                                                            expanded = false;
+                                                        }
+                                                        dragged = true;
+                                                        const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                                        ghost.art = imageIndex;
+                                                        ghost.x = p.x - ghost.width / 2;
+                                                        ghost.y = p.y - ghost.height / 2;
+                                                        ghost.Drag.active = true;
+                                                    }
+                                                    onReleased: mouse => {
+                                                        // The references take a drop by where it lands, so
+                                                        // it can't miss on the way through the controls.
+                                                        // Staging or adding a reference can move this cell to another row
+                                                        // and end this delegate, so hold on to what comes after.
+                                                        const g = ghost, art = imageIndex;
+                                                        const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                                        if (g.Drag.active && overReferences(p.x, p.y)) {
+                                                            g.Drag.cancel();
+                                                            addReference(art);
+                                                        } else if (g.Drag.active) {
+                                                            g.Drag.drop();
+                                                        }
+                                                        g.Drag.active = false;
+                                                    }
+                                                    onCanceled: {
+                                                        ghost.Drag.active = false;
+                                                        dragged = false;
+                                                    }
+                                                    onClicked: mouse => {
+                                                        if (dragged)
+                                                            return;
+                                                        // Ctrl+click picks one more, Shift+click a run.
+                                                        if (filter !== 3 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                                                            pick(imageIndex, mouse.modifiers);
+                                                            return;
+                                                        }
+                                                        picked = [];
+                                                        pickAnchor = imageIndex;
+                                                        if (filter === 3) {
+                                                            staged = modelData.items.slice();
+                                                            if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
+                                                                themeIndex = themes.indexOf(modelData.theme);
+                                                            view = 0;
+                                                        } else {
+                                                            choose(imageIndex);
+                                                            view = 1;
+                                                        }
+                                                        expanded = false;
+                                                        page = 0;
+                                                    }
+                                                    // A set's first click already staged all of it; the second
+                                                    // click must not put its first image on the selected display.
+                                                    onDoubleClicked: {
+                                                        if (filter !== 3)
+                                                            assign(imageIndex, target);
+                                                    }
+                                                    ToolTip.visible: containsMouse && !thumb.Drag.active
+                                                    ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
+                                                }
+                                            }
+                                            // A check in the corner picks it, for Trash.
+                                            Rectangle {
+                                                objectName: "pick-" + imageIndex
+                                                visible: filter !== 3 && (isPicked || touch.containsMouse || check.containsMouse || picked.length > 0)
+                                                anchors.top: parent.top
+                                                anchors.right: parent.right
+                                                anchors.margins: 6
+                                                width: 18
+                                                height: 18
+                                                color: isPicked ? highlight : "#c0000000"
+                                                border.color: isPicked ? highlight : "#e8e8e8"
+                                                border.width: 1
+                                                Txt {
+                                                    anchors.centerIn: parent
+                                                    visible: isPicked
+                                                    text: "✓"
+                                                    color: bg
+                                                    font.bold: true
+                                                }
+                                                MouseArea {
+                                                    id: check
+                                                    anchors.fill: parent
+                                                    anchors.margins: -4
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: mouse => pick(imageIndex, mouse.modifiers)
+                                                }
+                                            }
+                                            Rectangle {
+                                                visible: filter === 3 || favorites.includes(imageIndex)
+                                                anchors.bottom: parent.bottom
+                                                anchors.left: parent.left
+                                                height: 23
+                                                width: caption.width + 10
+                                                color: "#cc151515"
+                                                Txt {
+                                                    id: caption
+                                                    anchors.centerIn: parent
+                                                    color: "white"
+                                                    text: typeof modelData === "number" ? "★" : modelData.name
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2451,6 +2691,10 @@ ApplicationWindow {
                 notify(result.message);
                 return;
             }
+            // What went into the set is chosen, no longer an orphan.
+            let c = Object.assign({}, chosen);
+            staged.forEach(i => c[pics[i]] = true);
+            chosen = c;
             const fresh = result.files.filter(f => !pics.includes(f));
             addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
             added = added.concat(fresh);
@@ -2656,11 +2900,15 @@ ApplicationWindow {
     // Closing the window ends a preview the way Revert does.
     onClosing: revertPreview()
     Component.onCompleted: {
-        // --open=settings (or queue, palette, keys, collapsed) opens it, for screenshots.
+        // --open=settings (or queue, palette, keys, collapsed, all) opens it, for screenshots.
         const opening = (Qt.application.arguments.find(a => a.startsWith("--open=")) || "").slice(7);
         const surfaces = {settings: settings, queue: queue, keys: keys};
         if (opening === "collapsed")
             libraryCollapsed = true;
+        if (opening === "all") {
+            filter = 0;
+            expanded = true;
+        }
         if (opening === "palette")
             commandPalette.show();
         else if (surfaces[opening])
