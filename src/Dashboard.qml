@@ -935,7 +935,6 @@ ApplicationWindow {
         property int size: 18
         width: size
         height: size
-        radius: Math.max(2, size / 6)
         color: "#e01f1d2b"
         border.color: "#40f2d9b2"
         border.width: 1
@@ -949,28 +948,41 @@ ApplicationWindow {
             mipmap: true
         }
     }
+    // Basic's scroll bar with square ends: nothing in Oma Easel is rounded.
+    component SquareBar: ScrollBar {
+        id: scroller
+        contentItem: Rectangle {
+            implicitWidth: scroller.interactive ? 6 : 2
+            implicitHeight: scroller.interactive ? 6 : 2
+            color: scroller.pressed ? ink : subtle
+            opacity: scroller.policy === ScrollBar.AlwaysOn || (scroller.active && scroller.size < 1) ? .75 : 0
+            Behavior on opacity {
+                enabled: !win.still
+                NumberAnimation {
+                    duration: 250
+                }
+            }
+        }
+    }
     // A small padlock, for backgrounds Oma Easel won't change.
     component Lock: Rectangle {
         width: 18
         height: 18
-        radius: 3
         color: "#c0000000"
         Rectangle {
             x: 5
-            y: 2.5
+            y: 3
             width: 8
-            height: 8
-            radius: 4
+            height: 7
             color: "transparent"
             border.color: "#e8e8e8"
-            border.width: 1.6
+            border.width: 2
         }
         Rectangle {
             x: 4
-            y: 7.5
+            y: 8
             width: 10
-            height: 7.5
-            radius: 1.5
+            height: 7
             color: "#e8e8e8"
         }
     }
@@ -1160,6 +1172,7 @@ ApplicationWindow {
                     // the controls scroll when Image Details needs the room.
                     ScrollView {
                         id: controls
+                        ScrollBar.vertical: SquareBar {}
                         Layout.fillHeight: true
                         Layout.fillWidth: true
                         // Open details come first; the controls get what's left.
@@ -1471,6 +1484,7 @@ ApplicationWindow {
                             }
                             ScrollView {
                                 id: detailsMore
+                                ScrollBar.vertical: SquareBar {}
                                 objectName: "details-more"
                                 visible: inspect
                                 Layout.fillWidth: true
@@ -2016,7 +2030,7 @@ ApplicationWindow {
                         cellWidth: width / Math.max(1, Math.floor(width / 146))
                         cellHeight: 94
                         model: galleryCells
-                        ScrollBar.vertical: ScrollBar {}
+                        ScrollBar.vertical: SquareBar {}
                         Txt {
                             anchors.centerIn: parent
                             visible: gallery.count === 0
