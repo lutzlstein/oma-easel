@@ -1010,6 +1010,312 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 0
                 ColumnLayout {
+                    visible: !compact || page === 1
+                    Layout.fillWidth: compact
+                    Layout.preferredWidth: win.width > 1200 ? 356 : 316
+                    Layout.fillHeight: true
+                    Layout.margins: 17
+                    spacing: 12
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Repeater {
+                            model: ["Create", "Remix", "Companion"]
+                            Btn {
+                                Layout.fillWidth: true
+                                text: modelData
+                                active: !inspect && mode === index
+                                onClicked: changeMode(index)
+                            }
+                        }
+                    }
+                    Rule {}
+                    ScrollView {
+                        id: controls
+                        Layout.fillHeight: true
+                        Layout.fillWidth: true
+                        contentWidth: availableWidth
+                        clip: true
+                        ColumnLayout {
+                            width: controls.availableWidth
+                            spacing: 12
+                            Art {
+                                visible: inspect || mode !== 0
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 120
+                                art: inspect ? selected : sourceArt
+                                fillMode: Image.PreserveAspectFit
+                            }
+                            Section {
+                                visible: inspect || mode !== 0
+                                text: label(inspect ? selected : sourceArt)
+                            }
+                            Txt {
+                                visible: inspect
+                                text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
+                                color: subtle
+                            }
+                            Txt {
+                                visible: inspect && madeWith(selected) !== ""
+                                text: "Made with " + madeWith(selected)
+                                color: subtle
+                            }
+                            Pick {
+                                id: relations
+                                visible: mode === 2 && !inspect
+                                Layout.fillWidth: true
+                                model: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
+                                currentIndex: relationship
+                                onActivated: i => relationship = i
+                            }
+                            RowLayout {
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Section {
+                                    text: mode === 0 ? "Scene" : "Direction"
+                                }
+                                Btn {
+                                    id: surprise
+                                    text: "Surprise me"
+                                    onClicked: {
+                                        let ideas = ["A glass observatory above a sea of clouds at dusk", "Wind through tall reeds on the Maine coast, woodblock print", "A midnight train crossing a snow-covered valley"];
+                                        scene.text = ideas[(ideas.indexOf(scene.text) + 1) % ideas.length];
+                                    }
+                                }
+                            }
+                            TextArea {
+                                id: scene
+                                objectName: "sceneField"
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(240, Math.max(122, win.height - 810))
+                                color: ink
+                                placeholderTextColor: subtle
+                                wrapMode: TextEdit.Wrap
+                                padding: 12
+                                placeholderText: mode === 0 ? "Describe a scene…" : "Optional changes…"
+                                background: Rectangle {
+                                    color: panel
+                                    border.color: scene.activeFocus ? highlight : line
+                                }
+                            }
+                            RowLayout {
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Section {
+                                    text: "References"
+                                }
+                                Btn {
+                                    text: refs.includes(selected) ? "Remove selected" : "+ Selected"
+                                    onClicked: refs = toggle(refs, selected)
+                                }
+                            }
+                            Flow {
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Repeater {
+                                    model: refs
+                                    Art {
+                                        width: 64
+                                        height: 48
+                                        art: modelData
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            onClicked: refs = toggle(refs, modelData)
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    width: refs.length ? 64 : parent.width
+                                    height: 48
+                                    color: panel
+                                    border.color: line
+                                    Txt {
+                                        anchors.centerIn: parent
+                                        text: refs.length ? "+" : "Drop artwork here"
+                                        color: subtle
+                                    }
+                                    DropArea {
+                                        anchors.fill: parent
+                                        onDropped: d => {
+                                            if (!refs.includes(d.source.art))
+                                                refs = refs.concat(d.source.art);
+                                        }
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        onClicked: {
+                                            page = 2;
+                                            expanded = true;
+                                            filter = 0;
+                                        }
+                                    }
+                                }
+                            }
+                            Rule {
+                                visible: !inspect
+                            }
+                            RowLayout {
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Section {
+                                    text: "Theme influence"
+                                }
+                                Txt {
+                                    text: Math.round(influence.value * 100) + "%"
+                                    color: subtle
+                                }
+                            }
+                            Slider {
+                                id: influence
+                                visible: !inspect
+                                value: .8
+                                Layout.fillWidth: true
+                                implicitHeight: 22
+                                padding: 0
+                                background: Rectangle {
+                                    y: Math.round((influence.height - height) / 2)
+                                    width: influence.width
+                                    height: 3
+                                    color: line
+                                    Rectangle {
+                                        width: influence.visualPosition * parent.width
+                                        height: parent.height
+                                        color: highlight
+                                    }
+                                }
+                                handle: Rectangle {
+                                    x: Math.round(influence.visualPosition * (influence.width - width))
+                                    y: Math.round((influence.height - height) / 2)
+                                    width: 8
+                                    height: 16
+                                    color: influence.pressed || influence.visualFocus ? ink : highlight
+                                }
+                            }
+                            Section {
+                                visible: !inspect
+                                text: "Output"
+                            }
+                            Pick {
+                                Layout.fillWidth: true
+                                visible: !inspect
+                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
+                                currentIndex: target
+                                onActivated: i => target = i
+                            }
+                            RowLayout {
+                                visible: !inspect
+                                Layout.fillWidth: true
+                                Section {
+                                    text: "Images"
+                                }
+                                Repeater {
+                                    model: 4
+                                    Btn {
+                                        text: index + 1
+                                        active: count === index + 1
+                                        onClicked: count = index + 1
+                                    }
+                                }
+                            }
+                            Btn {
+                                visible: !inspect
+                                text: advanced ? "− Advanced" : "+ Advanced"
+                                onClicked: advanced = !advanced
+                            }
+                            Pick {
+                                visible: advanced && !inspect
+                                Layout.fillWidth: true
+                                model: ["High quality", "Medium quality", "Draft"]
+                            }
+                            Txt {
+                                visible: advanced && !inspect && !(making && studio.manualPrompt)
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: making ? themeName + " · " + studio.backendLabel + " · " + screens[target].name : "Sample only · " + themeName + " · " + scene.text
+                            }
+                            TextArea {
+                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                Layout.fillWidth: true
+                                readOnly: true
+                                wrapMode: TextEdit.Wrap
+                                color: ink
+                                text: making ? studio.manualPrompt : ""
+                                background: Rectangle {
+                                    color: panel
+                                    border.color: line
+                                }
+                            }
+                            RowLayout {
+                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
+                                Btn {
+                                    text: "Copy prompt"
+                                    onClicked: studio.copyPrompt()
+                                }
+                                Btn {
+                                    text: "Import result"
+                                    onClicked: picker.open()
+                                }
+                            }
+                            Btn {
+                                visible: inspect
+                                text: "Stage on " + screens[target].name
+                                onClicked: assign(selected, target)
+                            }
+                        }
+                    }
+                    Rule {}
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Btn {
+                            text: favorites.includes(selected) ? "★" : "☆"
+                            onClicked: favorites = toggle(favorites, selected)
+                        }
+                        Txt {
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            text: label(selected)
+                            color: subtle
+                        }
+                        Btn {
+                            visible: trashable
+                            text: "Trash"
+                            onClicked: trashSelected()
+                        }
+                        Btn {
+                            text: "Details"
+                            active: inspect
+                            onClicked: inspect = !inspect
+                        }
+                    }
+                    Btn {
+                        Layout.fillWidth: true
+                        implicitHeight: 38
+                        primary: true
+                        text: inspect ? "Remix selected" : (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
+                        onClicked: {
+                            if (inspect)
+                                changeMode(1);
+                            else
+                                generate();
+                        }
+                    }
+                    Txt {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.maximumWidth: parent.width
+                        text: !making ? "Local samples · no API calls" : studio.manual ? "Manual · paste the prompt into any image platform" : "Making images with " + studio.backendLabel
+                        font.pixelSize: 11
+                        color: subtle
+                    }
+                }
+                Rectangle {
+                    visible: !compact
+                    Layout.fillHeight: true
+                    implicitWidth: 1
+                    color: line
+                }
+                ColumnLayout {
                     id: work
                     visible: !compact || page !== 1
                     Layout.fillWidth: true
@@ -1527,312 +1833,6 @@ ApplicationWindow {
                                 }
                             }
                         }
-                    }
-                }
-                Rectangle {
-                    visible: !compact
-                    Layout.fillHeight: true
-                    implicitWidth: 1
-                    color: line
-                }
-                ColumnLayout {
-                    visible: !compact || page === 1
-                    Layout.fillWidth: compact
-                    Layout.preferredWidth: win.width > 1200 ? 356 : 316
-                    Layout.fillHeight: true
-                    Layout.margins: 17
-                    spacing: 12
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 1
-                        Repeater {
-                            model: ["Create", "Remix", "Companion"]
-                            Btn {
-                                Layout.fillWidth: true
-                                text: modelData
-                                active: !inspect && mode === index
-                                onClicked: changeMode(index)
-                            }
-                        }
-                    }
-                    Rule {}
-                    ScrollView {
-                        id: controls
-                        Layout.fillHeight: true
-                        Layout.fillWidth: true
-                        contentWidth: availableWidth
-                        clip: true
-                        ColumnLayout {
-                            width: controls.availableWidth
-                            spacing: 12
-                            Art {
-                                visible: inspect || mode !== 0
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: 120
-                                art: inspect ? selected : sourceArt
-                                fillMode: Image.PreserveAspectFit
-                            }
-                            Section {
-                                visible: inspect || mode !== 0
-                                text: label(inspect ? selected : sourceArt)
-                            }
-                            Txt {
-                                visible: inspect
-                                text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
-                                color: subtle
-                            }
-                            Txt {
-                                visible: inspect && madeWith(selected) !== ""
-                                text: "Made with " + madeWith(selected)
-                                color: subtle
-                            }
-                            Pick {
-                                id: relations
-                                visible: mode === 2 && !inspect
-                                Layout.fillWidth: true
-                                model: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
-                                currentIndex: relationship
-                                onActivated: i => relationship = i
-                            }
-                            RowLayout {
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                Section {
-                                    text: mode === 0 ? "Scene" : "Direction"
-                                }
-                                Btn {
-                                    id: surprise
-                                    text: "Surprise me"
-                                    onClicked: {
-                                        let ideas = ["A glass observatory above a sea of clouds at dusk", "Wind through tall reeds on the Maine coast, woodblock print", "A midnight train crossing a snow-covered valley"];
-                                        scene.text = ideas[(ideas.indexOf(scene.text) + 1) % ideas.length];
-                                    }
-                                }
-                            }
-                            TextArea {
-                                id: scene
-                                objectName: "sceneField"
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                Layout.preferredHeight: Math.min(240, Math.max(122, win.height - 810))
-                                color: ink
-                                placeholderTextColor: subtle
-                                wrapMode: TextEdit.Wrap
-                                padding: 12
-                                placeholderText: mode === 0 ? "Describe a scene…" : "Optional changes…"
-                                background: Rectangle {
-                                    color: panel
-                                    border.color: scene.activeFocus ? highlight : line
-                                }
-                            }
-                            RowLayout {
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                Section {
-                                    text: "References"
-                                }
-                                Btn {
-                                    text: refs.includes(selected) ? "Remove selected" : "+ Selected"
-                                    onClicked: refs = toggle(refs, selected)
-                                }
-                            }
-                            Flow {
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                spacing: 6
-                                Repeater {
-                                    model: refs
-                                    Art {
-                                        width: 64
-                                        height: 48
-                                        art: modelData
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            onClicked: refs = toggle(refs, modelData)
-                                        }
-                                    }
-                                }
-                                Rectangle {
-                                    width: refs.length ? 64 : parent.width
-                                    height: 48
-                                    color: panel
-                                    border.color: line
-                                    Txt {
-                                        anchors.centerIn: parent
-                                        text: refs.length ? "+" : "Drop artwork here"
-                                        color: subtle
-                                    }
-                                    DropArea {
-                                        anchors.fill: parent
-                                        onDropped: d => {
-                                            if (!refs.includes(d.source.art))
-                                                refs = refs.concat(d.source.art);
-                                        }
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: {
-                                            page = 2;
-                                            expanded = true;
-                                            filter = 0;
-                                        }
-                                    }
-                                }
-                            }
-                            Rule {
-                                visible: !inspect
-                            }
-                            RowLayout {
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                Section {
-                                    text: "Theme influence"
-                                }
-                                Txt {
-                                    text: Math.round(influence.value * 100) + "%"
-                                    color: subtle
-                                }
-                            }
-                            Slider {
-                                id: influence
-                                visible: !inspect
-                                value: .8
-                                Layout.fillWidth: true
-                                implicitHeight: 22
-                                padding: 0
-                                background: Rectangle {
-                                    y: Math.round((influence.height - height) / 2)
-                                    width: influence.width
-                                    height: 3
-                                    color: line
-                                    Rectangle {
-                                        width: influence.visualPosition * parent.width
-                                        height: parent.height
-                                        color: highlight
-                                    }
-                                }
-                                handle: Rectangle {
-                                    x: Math.round(influence.visualPosition * (influence.width - width))
-                                    y: Math.round((influence.height - height) / 2)
-                                    width: 8
-                                    height: 16
-                                    color: influence.pressed || influence.visualFocus ? ink : highlight
-                                }
-                            }
-                            Section {
-                                visible: !inspect
-                                text: "Output"
-                            }
-                            Pick {
-                                Layout.fillWidth: true
-                                visible: !inspect
-                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
-                                currentIndex: target
-                                onActivated: i => target = i
-                            }
-                            RowLayout {
-                                visible: !inspect
-                                Layout.fillWidth: true
-                                Section {
-                                    text: "Images"
-                                }
-                                Repeater {
-                                    model: 4
-                                    Btn {
-                                        text: index + 1
-                                        active: count === index + 1
-                                        onClicked: count = index + 1
-                                    }
-                                }
-                            }
-                            Btn {
-                                visible: !inspect
-                                text: advanced ? "− Advanced" : "+ Advanced"
-                                onClicked: advanced = !advanced
-                            }
-                            Pick {
-                                visible: advanced && !inspect
-                                Layout.fillWidth: true
-                                model: ["High quality", "Medium quality", "Draft"]
-                            }
-                            Txt {
-                                visible: advanced && !inspect && !(making && studio.manualPrompt)
-                                Layout.fillWidth: true
-                                wrapMode: Text.Wrap
-                                text: making ? themeName + " · " + studio.backendLabel + " · " + screens[target].name : "Sample only · " + themeName + " · " + scene.text
-                            }
-                            TextArea {
-                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
-                                Layout.fillWidth: true
-                                readOnly: true
-                                wrapMode: TextEdit.Wrap
-                                color: ink
-                                text: making ? studio.manualPrompt : ""
-                                background: Rectangle {
-                                    color: panel
-                                    border.color: line
-                                }
-                            }
-                            RowLayout {
-                                visible: making && advanced && !inspect && studio.manualPrompt !== ""
-                                Btn {
-                                    text: "Copy prompt"
-                                    onClicked: studio.copyPrompt()
-                                }
-                                Btn {
-                                    text: "Import result"
-                                    onClicked: picker.open()
-                                }
-                            }
-                            Btn {
-                                visible: inspect
-                                text: "Stage on " + screens[target].name
-                                onClicked: assign(selected, target)
-                            }
-                        }
-                    }
-                    Rule {}
-                    RowLayout {
-                        Layout.fillWidth: true
-                        Btn {
-                            text: favorites.includes(selected) ? "★" : "☆"
-                            onClicked: favorites = toggle(favorites, selected)
-                        }
-                        Txt {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            text: label(selected)
-                            color: subtle
-                        }
-                        Btn {
-                            visible: trashable
-                            text: "Trash"
-                            onClicked: trashSelected()
-                        }
-                        Btn {
-                            text: "Details"
-                            active: inspect
-                            onClicked: inspect = !inspect
-                        }
-                    }
-                    Btn {
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                        primary: true
-                        text: inspect ? "Remix selected" : (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
-                        onClicked: {
-                            if (inspect)
-                                changeMode(1);
-                            else
-                                generate();
-                        }
-                    }
-                    Txt {
-                        Layout.alignment: Qt.AlignHCenter
-                        Layout.maximumWidth: parent.width
-                        text: !making ? "Local samples · no API calls" : studio.manual ? "Manual · paste the prompt into any image platform" : "Making images with " + studio.backendLabel
-                        font.pixelSize: 11
-                        color: subtle
                     }
                 }
             }
