@@ -162,10 +162,11 @@ Omarchy's own background renderer shows one image on every screen. The [companio
 ## Install
 
 ```sh
-sudo pacman -U https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst
+curl -LO https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst
+sudo pacman -U oma-easel-x86_64.pkg.tar.zst
 ```
 
-That installs the latest release and pulls its dependencies from the Arch repos. An AUR package is planned.
+That installs the latest release and pulls its dependencies from the Arch repos. Download the file first: given a URL, pacman also asks for a signature file, which the release doesn't have, and fails with a 404. Run the same two lines to update. An AUR package is planned.
 
 To build from a clone instead, install what the build needs, then run `bin/install`, which builds the app, packages it with `makepkg`, and installs the package (it asks for your password). Run it again after a `git pull` to update.
 
