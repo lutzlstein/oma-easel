@@ -11,7 +11,6 @@
 #include <QNetworkReply>
 #include <cmath>
 
-#include "promptbuilder.h"
 
 ApiGenerator::ApiGenerator(const QString &key, const QString &model, const Target &target, QObject *parent)
     : Generator(parent), m_key(key), m_model(model), m_target(target) {}
@@ -141,6 +140,22 @@ void OpenAIGenerator::start(const Request &request) {
     send(http, multipart);
 }
 
+// Gemini takes only these ratios; easel's own labels include 16:10, 32:9 and
+// others it rejects, so the nearest one is asked for and the desktop fills
+// the screen with it, as it does with Codex output.
+QString GeminiGenerator::aspectRatio(const Target &target) {
+    struct Ratio { const char *label; double value; };
+    static const Ratio ratios[] = {{"21:9", 21.0 / 9}, {"16:9", 16.0 / 9}, {"3:2", 3.0 / 2}, {"4:3", 4.0 / 3},
+                                   {"5:4", 5.0 / 4},   {"1:1", 1.0},       {"4:5", 4.0 / 5}, {"3:4", 3.0 / 4},
+                                   {"2:3", 2.0 / 3},   {"9:16", 9.0 / 16}};
+    const double aspect = target.aspect();
+    const Ratio *best = &ratios[0];
+    for (const Ratio &ratio : ratios)
+        if (std::abs(std::log(ratio.value / aspect)) < std::abs(std::log(best->value / aspect)))
+            best = &ratio;
+    return QString::fromLatin1(best->label);
+}
+
 QJsonObject GeminiGenerator::body(const QString &prompt, const QStringList &references, const Target &target) {
     QJsonArray parts{QJsonObject{{"text", prompt}}};
     for (const QString &reference : references) {
@@ -153,7 +168,7 @@ QJsonObject GeminiGenerator::body(const QString &prompt, const QStringList &refe
     // Image only: asking for text as well has been seen to cap the size.
     return {{"contents", QJsonArray{QJsonObject{{"parts", parts}}}},
             {"generationConfig", QJsonObject{{"responseModalities", QJsonArray{"IMAGE"}},
-                                             {"imageConfig", QJsonObject{{"aspectRatio", PromptBuilder::aspectLabel(target)},
+                                             {"imageConfig", QJsonObject{{"aspectRatio", aspectRatio(target)},
                                                                          {"imageSize", "4K"}}}}}};
 }
 

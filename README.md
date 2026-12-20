@@ -77,7 +77,7 @@ Every candidate is kept for good in the artwork library, `~/.local/share/oma-eas
 
 - **Codex** (default): runs `codex exec` with Codex's built-in image tool on your ChatGPT login. No API key needed.
 - **OpenAI API** (`gpt-image-2` by default) with your API key: native 3440x1440 output.
-- **Gemini API** (`gemini-3.1-flash-image-preview` by default) with your API key.
+- **Gemini API** (`gemini-nano-banana-2.1` by default; change the model ID in Settings) with your API key.
 - **Manual** (fallback): when no generator is available, easel prints the same prompt a backend would send, lists the reference images to attach, and gives short steps for any image platform you can use (ChatGPT, Gemini, Copilot…). Bring the result back with `oma-easel import`, then keep it like any other candidate.
 
 `oma-easel backends` shows what this machine has. In the window, **Settings** (Ctrl+,) switches between them and saves API keys to the desktop keyring through `secret-tool` (an `OPENAI_API_KEY` or `GEMINI_API_KEY` environment variable wins). Settings also holds the export format (WebP, JPEG, PNG), quality, and an optional folder that gets a copy of every exported background, such as a theme repo's `backgrounds/`.

@@ -1710,6 +1710,36 @@ ApplicationWindow {
                     }
                 }
             }
+            RowLayout {
+                readonly property var active: making ? studio.backends.find(b => b.active && b.keyed) : undefined
+                visible: !!active
+                Layout.fillWidth: true
+                Txt {
+                    text: "Model"
+                    color: subtle
+                }
+                TextField {
+                    id: modelField
+                    Layout.fillWidth: true
+                    text: parent.active ? parent.active.model : ""
+                    placeholderText: "Model ID"
+                    color: ink
+                    placeholderTextColor: subtle
+                    background: Rectangle {
+                        color: panel
+                        border.color: modelField.activeFocus ? highlight : line
+                    }
+                    onEditingFinished: {
+                        if (!parent.active)
+                            return;
+                        if (parent.active.name === "gemini")
+                            studio.settings.geminiModel = text;
+                        else
+                            studio.settings.openaiModel = text;
+                        studio.refreshBackends();
+                    }
+                }
+            }
             Rule {
                 visible: making
             }
