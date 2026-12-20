@@ -14,6 +14,7 @@
 
 #include "cli.h"
 #include "desktopbridge.h"
+#include "thumbnails.h"
 #include "library.h"
 #include "paths.h"
 #include "studio.h"
@@ -87,6 +88,9 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("desktop", &desktop);
     engine.rootContext()->setContextProperty("studio", &studio);
+    // Small copies on disk, so the library doesn't decode every full image.
+    engine.addImageProvider("thumb", new Thumbnails(paths.cache));
+    engine.rootContext()->setContextProperty("thumbnails", true);
     engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", data), QUrl("qrc:/Dashboard.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;

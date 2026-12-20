@@ -1330,7 +1330,8 @@ ApplicationWindow {
         property int art: 0
         // Oma Easel's mark in the corner of what it made.
         property bool badged: true
-        source: art >= 0 ? pics[art] || "" : ""
+        // In the app, from the small copies cached on disk.
+        source: art >= 0 && pics[art] ? (typeof thumbnails !== "undefined" ? "image://thumb/" + pics[art] : pics[art]) : ""
         asynchronous: true
         cache: true
         sourceSize.width: width < 250 ? 360 : 1500

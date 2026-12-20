@@ -24,6 +24,7 @@
 #include "promptbuilder.h"
 #include "rendererplugin.h"
 #include "screens.h"
+#include "thumbnails.h"
 #include "studio.h"
 #include "themelibrary.h"
 
@@ -1513,6 +1514,27 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "addReferenceFiles",
                                           Q_ARG(QVariant, QVariantList{QUrl::fromLocalFile(dir.filePath("download.png")).toString()})));
         QCOMPARE(window->property("refs").toList().size(), refsBefore + 1);
+    }
+
+    void thumbnailsAreCachedSmall()
+    {
+        QTemporaryDir dir;
+        QImage big(3440, 1440, QImage::Format_RGB32), small(200, 100, QImage::Format_RGB32);
+        big.fill(Qt::darkCyan);
+        small.fill(Qt::red);
+        QVERIFY(big.save(dir.filePath("big.png")));
+        QVERIFY(small.save(dir.filePath("small.png")));
+        const QString folder = dir.filePath("thumbs");
+        // A big image gets a small copy, made once.
+        const QString copy = Thumbnails::cached(folder, dir.filePath("big.png"), 400);
+        QVERIFY(copy.startsWith(folder));
+        QCOMPARE(QImage(copy).size(), QSize(400, 167));
+        QCOMPARE(Thumbnails::cached(folder, dir.filePath("big.png"), 400), copy);
+        // A small one is used as it is; a missing one has none.
+        QCOMPARE(Thumbnails::cached(folder, dir.filePath("small.png"), 400), dir.filePath("small.png"));
+        QVERIFY(Thumbnails::cached(folder, dir.filePath("gone.png"), 400).isEmpty());
+        QCOMPARE(Thumbnails::bucketFor(QSize(360, 0)), 400);
+        QCOMPARE(Thumbnails::bucketFor(QSize(1500, 0)), 1600);
     }
 
     void setsAndTheirBackgroundsAreDeleted()
