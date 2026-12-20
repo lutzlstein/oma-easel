@@ -425,6 +425,20 @@ ApplicationWindow {
     // wrap to a new line when the next one doesn't fit. Orphans close their
     // tile, faded.
     readonly property real tileGap: 18
+    // A group that wraps shows its first row until opened; these are the
+    // opened ones, by key (theme/kind/title).
+    property var opened: ({})
+    function sectionKey(theme, sec) {
+        return (theme || "") + "/" + sec.kind + "/" + sec.title;
+    }
+    function toggleSection(key) {
+        let o = Object.assign({}, opened);
+        if (o[key])
+            delete o[key];
+        else
+            o[key] = true;
+        opened = o;
+    }
     function rowsFor(list, cols, themeHeaders, width) {
         const cw = width / cols;
         let rows = [];
@@ -444,7 +458,15 @@ ApplicationWindow {
                 let cells = [];
                 for (let n = 0; n < all.length; n += w)
                     cells.push({cells: all.slice(n, n + w), links: sec.links || {}});
+                const key = sectionKey(g.theme, sec);
+                const folded = cells.length > 1 && !opened[key];
+                const hidden = folded ? all.length - cells[0].cells.length : 0;
+                if (folded)
+                    cells = cells.slice(0, 1);
                 const tile = {
+                    key: key,
+                    wraps: hidden > 0 || !!opened[key] && all.length > w,
+                    hidden: hidden,
                     header: "section",
                     kind: sec.kind,
                     title: sec.kind === "draft" ? "Drafts · " + sec.title : sec.title,
@@ -500,11 +522,19 @@ ApplicationWindow {
     function holds(row, i) {
         return row.cells ? row.cells.includes(i) : !!row.tiles && row.tiles.some(t => t.rows.some(r => r.cells.includes(i)));
     }
+    function masonryHolds(i) {
+        return !!masonry && masonry.some(col => col.rows.some(r => holds(r, i)));
+    }
     function rowOf(i) {
         return galleryRows.findIndex(r => holds(r, i));
     }
     // Scrolls the library to an image's row.
     function reveal(i) {
+        // A folded group opens to show it.
+        for (const g of groups)
+            for (const sec of g.sections)
+                if (sec.items.concat(sec.orphans).includes(i) && !opened[sectionKey(g.theme, sec)] && rowOf(i) < 0 && !masonryHolds(i))
+                    toggleSection(sectionKey(g.theme, sec));
         if (masonry) {
             // Its column's rows above it give its place.
             for (const col of masonry) {
@@ -1497,6 +1527,13 @@ ApplicationWindow {
             Item {
                 Layout.fillWidth: true
                 visible: !(rowItem.entry.orphans || []).length
+            }
+            Btn {
+                objectName: "fold-" + (rowItem.entry.key || "")
+                visible: !!rowItem.entry.wraps
+                implicitHeight: 22
+                text: rowItem.entry.hidden ? "+" + rowItem.entry.hidden + " more" : "Less"
+                onClicked: toggleSection(rowItem.entry.key)
             }
             Btn {
                 objectName: "select-orphans"
