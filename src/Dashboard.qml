@@ -891,8 +891,19 @@ ApplicationWindow {
                             y: "#ffdf60",
                             r: "#fc8063"
                         })
+                    // On light themes the beige body washes out, so the frame
+                    // turns to warm browns and the screen colors deepen.
+                    readonly property var lightHues: ({
+                            "#": "#a47c58",
+                            k: "#9a7350",
+                            s: "#6b4f3c",
+                            b: "#2b9cc0",
+                            y: "#e2b21c",
+                            r: "#e25a3c"
+                        })
+                    readonly property bool light: bg.hslLightness > .5
                     Repeater {
-                        model: mark.variant === 2 ? 0 : mark.rows.length * mark.columns
+                        model: mark.rows.length * mark.columns
                         Rectangle {
                             required property int index
                             readonly property string pixel: mark.rows[Math.floor(index / mark.columns)][index % mark.columns]
@@ -902,15 +913,9 @@ ApplicationWindow {
                             width: pixel === "k" ? 2 : 2.55
                             height: width
                             radius: 1
-                            color: mark.variant === 1 ? mark.hues[pixel] || ink : ink
+                            color: mark.variant === 1 ? (mark.light ? mark.lightHues : mark.hues)[pixel] || ink : ink
                             opacity: pixel === "s" ? .62 : 1
                         }
-                    }
-                    Image {
-                        anchors.fill: parent
-                        visible: mark.variant === 2
-                        source: dataSet.original
-                        fillMode: Image.PreserveAspectFit
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -918,7 +923,7 @@ ApplicationWindow {
                         hoverEnabled: true
                         ToolTip.visible: containsMouse
                         ToolTip.text: "Click to compare logo styles"
-                        onClicked: mark.variant = (mark.variant + 1) % 3
+                        onClicked: mark.variant = (mark.variant + 1) % 2
                     }
                 }
                 Txt {
