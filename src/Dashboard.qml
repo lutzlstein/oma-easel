@@ -55,7 +55,8 @@ ApplicationWindow {
     readonly property bool still: !!dataSet.reduceMotion
     property var applying: null
     // Images found or made during this session, the theme each belongs to
-    // and what it is ("theme", "generated" or "imported"). Indices into
+    // and what it is ("shipped" with the theme, "theme" for one added to it
+    // later, "generated" or "imported"). Indices into
     // pics never change, so these only grow.
     property var added: []
     property var addedOrigins: []
@@ -66,7 +67,7 @@ ApplicationWindow {
     }
     function kind(i) {
         if (i < dataSet.images.length)
-            return dataSet.kinds ? dataSet.kinds[i] : "theme";
+            return dataSet.kinds ? dataSet.kinds[i] : "shipped";
         const a = added.indexOf(pics[i]);
         return a >= 0 ? addedKinds[a] : "imported";
     }
@@ -214,7 +215,8 @@ ApplicationWindow {
     property var results: []
     property var jobs: []
     property int serial: 0
-    property int filter: 0
+    // Launch on the Theme tab.
+    property int filter: 1
     property int count: 1
     property bool expanded: false
     property bool inspect: false
@@ -223,7 +225,22 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var library: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    // On the Theme tab the backgrounds the theme shipped with lead, locked.
+    readonly property var shippedFirst: filter === 1 ? matching.filter(i => kind(i) === "shipped") : []
+    property var library: filter === 1 ? shippedFirst.concat(matching.filter(i => kind(i) !== "shipped")) : matching
+    // What the gallery draws: on the Theme tab the shipped backgrounds get
+    // the top row to themselves, so the rest starts on a fresh row (-1 is
+    // an empty cell).
+    readonly property var galleryCells: {
+        if (filter === 3)
+            return sets;
+        const columns = Math.max(1, Math.floor(gallery.width / 146));
+        const rest = library.slice(shippedFirst.length);
+        if (!shippedFirst.length || !rest.length || shippedFirst.length % columns === 0)
+            return library;
+        return shippedFirst.concat(new Array(columns - shippedFirst.length % columns).fill(-1), rest);
+    }
     function label(i) {
         if (i < 0 || i >= pics.length)
             return "";
@@ -303,14 +320,28 @@ ApplicationWindow {
     // What made an image, for Details: the image maker and its model, or
     // "" when it didn't come from a batch here.
     function madeWith(art) {
-        if (!making || art < 0 || !pics[art])
+        if (art < 0 || !pics[art])
             return "";
         const path = localPath(pics[art]);
-        const batch = studio.history.find(b => b.candidates.some(c => c.path === path || c.keptAs === path));
+        let batch = making ? studio.history.find(b => b.candidates.some(c => c.path === path || c.keptAs === path)) : null;
         if (!batch || batch.backend === "manual")
+            batch = makers[pics[art]];
+        if (!batch)
             return "";
         const maker = ({codex: "Codex", openai: "OpenAI API", gemini: "Gemini API"})[batch.backend] || batch.backend;
         return batch.model ? maker + " · " + batch.model : maker;
+    }
+    // Images Oma Easel made, in the library or added to a theme, from
+    // collect()'s records; this session's generations count too.
+    readonly property var makers: dataSet.makers || ({})
+    function byEasel(art) {
+        return art >= 0 && art < pics.length && (kind(art) === "generated" || !!makers[pics[art]]);
+    }
+    // When it was made, for Image Details: "Nov 6, 2026", or "".
+    function madeOn(art) {
+        const record = art >= 0 ? makers[pics[art]] : null;
+        const when = record && record.createdAt ? new Date(record.createdAt) : null;
+        return when && !isNaN(when) ? when.toLocaleDateString(Qt.locale(), "MMM d, yyyy") : "";
     }
     // Everything the studio has for the theme joins the library.
     function refreshHistory() {
@@ -454,7 +485,7 @@ ApplicationWindow {
     readonly property bool trashable: live && (kind(selected) === "generated" || kind(selected) === "imported")
     function trashSelected() {
         if (!trashable) {
-            notify("Theme originals stay put; only generated and imported artwork can be trashed");
+            notify(kind(selected) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
             return;
         }
         if (staged.includes(selected) || applied.includes(selected)) {
@@ -535,7 +566,7 @@ ApplicationWindow {
         if (view !== 3)
             view = 1;
         if (filter !== 3)
-            gallery.positionViewAtIndex(library.indexOf(selected), GridView.Contain);
+            gallery.positionViewAtIndex(galleryCells.indexOf(selected), GridView.Contain);
         page = 0;
         expanded = false;
     }
@@ -840,13 +871,68 @@ ApplicationWindow {
         }
     }
     component Art: Image {
+        id: artImage
         property int art: 0
-        source: pics[art]
+        // Oma Easel's mark in the corner of what it made.
+        property bool badged: true
+        source: art >= 0 ? pics[art] || "" : ""
         asynchronous: true
         cache: true
         sourceSize.width: width < 250 ? 360 : 1500
         fillMode: Image.PreserveAspectCrop
         clip: true
+        Badge {
+            visible: artImage.badged && artImage.status === Image.Ready && artImage.width >= 48 && byEasel(artImage.art)
+            size: Math.max(16, Math.min(28, Math.round(Math.min(artImage.paintedWidth, artImage.paintedHeight) * .2)))
+            // The visible image's corner: inside any letterboxing, and
+            // inside the frame when the image is cropped to fill it.
+            x: (artImage.width + Math.min(artImage.width, artImage.paintedWidth)) / 2 - width - 4
+            y: (artImage.height + Math.min(artImage.height, artImage.paintedHeight)) / 2 - height - 4
+        }
+    }
+    // A little box with Oma Easel's mark in it.
+    component Badge: Rectangle {
+        property int size: 18
+        width: size
+        height: size
+        radius: Math.max(2, size / 6)
+        color: "#e01f1d2b"
+        border.color: "#40f2d9b2"
+        border.width: 1
+        Image {
+            anchors.centerIn: parent
+            width: parent.size * .74
+            height: width * 48 / 57
+            source: "qrc:/assets/badge.png"
+            sourceSize.width: 228
+            smooth: true
+            mipmap: true
+        }
+    }
+    // A small padlock, for backgrounds Oma Easel won't change.
+    component Lock: Rectangle {
+        width: 18
+        height: 18
+        radius: 3
+        color: "#c0000000"
+        Rectangle {
+            x: 5
+            y: 2.5
+            width: 8
+            height: 8
+            radius: 4
+            color: "transparent"
+            border.color: "#e8e8e8"
+            border.width: 1.6
+        }
+        Rectangle {
+            x: 4
+            y: 7.5
+            width: 10
+            height: 7.5
+            radius: 1.5
+            color: "#e8e8e8"
+        }
     }
     component Rule: Rectangle {
         color: line
@@ -1052,13 +1138,34 @@ ApplicationWindow {
                             }
                             Txt {
                                 visible: inspect
-                                text: (origin(selected) || "Imported") + " · " + ({theme: "theme original", generated: "generated", imported: "imported"}[kind(selected)] || "")
+                                text: (origin(selected) || "Imported") + " · " + ({shipped: "shipped with the theme", theme: "added to the theme", generated: "generated", imported: "imported"}[kind(selected)] || "")
                                 color: subtle
+                            }
+                            RowLayout {
+                                objectName: "attribution"
+                                visible: inspect && byEasel(selected)
+                                spacing: 7
+                                Badge {
+                                    size: 18
+                                }
+                                Txt {
+                                    Layout.fillWidth: true
+                                    text: "Generated by Oma Easel" + (madeOn(selected) ? " · " + madeOn(selected) : "")
+                                    color: ink
+                                    wrapMode: Text.Wrap
+                                }
                             }
                             Txt {
                                 visible: inspect && madeWith(selected) !== ""
                                 text: "Made with " + madeWith(selected)
                                 color: subtle
+                            }
+                            Txt {
+                                visible: inspect && kind(selected) === "shipped"
+                                text: "Locked: Oma Easel won't remove a background the theme shipped with."
+                                color: subtle
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
                             }
                             Pick {
                                 id: relations
@@ -1656,7 +1763,7 @@ ApplicationWindow {
                         Layout.bottomMargin: libraryHidden ? 4 : 0
                         Btn {
                             objectName: "libraryToggle"
-                            text: (compact ? "" : libraryHidden ? "▸ " : "▾ ") + "Backgrounds"
+                            text: (compact ? "" : libraryHidden ? "▸ " : "▾ ") + "Background Library"
                             font.bold: true
                             enabled: !compact
                             onClicked: toggleLibrary()
@@ -1726,7 +1833,7 @@ ApplicationWindow {
                         clip: true
                         cellWidth: width / Math.max(1, Math.floor(width / 146))
                         cellHeight: 94
-                        model: filter === 3 ? sets : library
+                        model: galleryCells
                         ScrollBar.vertical: ScrollBar {}
                         Txt {
                             anchors.centerIn: parent
@@ -1739,6 +1846,7 @@ ApplicationWindow {
                             height: gallery.cellHeight
                             property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
                             Rectangle {
+                                visible: imageIndex >= 0
                                 anchors.fill: parent
                                 anchors.margins: 3
                                 color: panel
@@ -1753,6 +1861,15 @@ ApplicationWindow {
                                     width: parent.width - 8
                                     height: parent.height - 8
                                     fillMode: Image.PreserveAspectFit
+                                    Lock {
+                                        objectName: "lock-" + imageIndex
+                                        visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
+                                        x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
+                                        y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
+                                        ToolTip.visible: touch.containsMouse
+                                        ToolTip.delay: 600
+                                        ToolTip.text: "Shipped with the theme · locked"
+                                    }
                                     MouseArea {
                                         id: touch
                                         anchors.fill: parent

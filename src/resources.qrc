@@ -4,6 +4,7 @@
         <file alias="GenerationSpinner.qml">ui/GenerationSpinner.qml</file>
         <file alias="SpinnerClock.qml">ui/SpinnerClock.qml</file>
         <file alias="GenerationSkeleton.qml">ui/GenerationSkeleton.qml</file>
+        <file alias="assets/badge.png">assets/badge.png</file>
         <file alias="assets/fonts/Bitcount.ttf">assets/fonts/Bitcount.ttf</file>
         <file alias="i18n/en.json">i18n/en.json</file>
     </qresource>

@@ -95,7 +95,7 @@ QVariantMap DesktopBridge::collect() const {
         origins << theme;
         kinds << kind;
     };
-    auto collectFolder = [&](const QString &folder, const QString &theme) {
+    auto collectFolder = [&](const QString &folder, const QString &theme, const QString &kind) {
         QStringList found;
         QDirIterator it(folder, QDir::Files, QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
         while (it.hasNext()) {
@@ -105,11 +105,18 @@ QVariantMap DesktopBridge::collect() const {
         }
         found.sort();
         for (const QString &path : found)
-            add(path, theme, "theme");
+            add(path, theme, kind);
     };
 
-    if (QFileInfo(state + "/background").isFile())
-        add(state + "/background", active, "theme");
+    // "shipped" came with the theme; "theme" was added to it afterwards
+    // (by Oma Easel or by hand), in Omarchy's backgrounds folder.
+    if (QFileInfo(state + "/background").isFile()) {
+        const QString shown = canonical(state + "/background");
+        add(state + "/background", active,
+            shown.startsWith(canonical(m_paths.userBackgrounds) + "/") ? "theme"
+            : shown.startsWith(canonical(m_paths.artwork) + "/")      ? "generated"
+                                                                       : "shipped");
+    }
     QStringList folders{state + "/theme"};
     for (const QString &base : {m_paths.userThemes, m_paths.stockThemes})
         for (const QString &entry : QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
@@ -123,11 +130,23 @@ QVariantMap DesktopBridge::collect() const {
         for (auto it = colors.begin(); it != colors.end(); ++it)
             palette.insert(it.key(), it.value());
         themes.insert(name, palette);
-        collectFolder(m_paths.userBackgrounds + "/" + name, name);
-        collectFolder(folder + "/backgrounds", name);
+        collectFolder(m_paths.userBackgrounds + "/" + name, name, "theme");
+        collectFolder(folder + "/backgrounds", name, "shipped");
     }
     if (themes.isEmpty() || !themes.contains(active))
         themes.insert(active, QVariantMap());
+    // What Oma Easel made, by image: {backend, model, createdAt}, for the
+    // badge and for Image Details. Imports aren't listed.
+    QVariantMap makers;
+    auto made = [&](const QString &path, const QJsonObject &record) {
+        const QString backend = record.value("backend").toString();
+        if (backend.isEmpty() || backend == "manual")
+            return;
+        makers.insert(QUrl::fromLocalFile(canonical(path)).toString(),
+                      QVariantMap{{"backend", backend},
+                                  {"model", record.value("model").toString()},
+                                  {"createdAt", record.value("createdAt").toString()}});
+    };
     // The artwork library, newest generation first.
     for (const QString &theme : QDir(m_paths.artwork).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
         QStringList batches = QDir(m_paths.artwork + "/" + theme).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
@@ -138,9 +157,32 @@ QVariantMap DesktopBridge::collect() const {
             const QJsonObject imported = record.value("imports").toObject();
             for (const QString &file : QDir(batch).entryList({"candidate-*.png"}, QDir::Files, QDir::Name)) {
                 add(batch + "/" + file, theme, imported.contains(file) ? "imported" : "generated");
+                if (!imported.contains(file))
+                    made(batch + "/" + file, record);
                 if (!record.value("scene").toString().isEmpty())
                     scenes.insert(images.last(), record.value("scene").toString());
             }
+        }
+    }
+
+    // Backgrounds Oma Easel added to a theme keep their record beside the
+    // master; versions for other screen shapes share its name.
+    for (const QString &theme : QDir(m_paths.data).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QDir masters(m_paths.data + "/" + theme);
+        for (const QString &name : masters.entryList({"*.json"}, QDir::Files)) {
+            QFile file(masters.filePath(name));
+            if (!file.open(QIODevice::ReadOnly))
+                continue;
+            const QJsonObject record = QJsonDocument::fromJson(file.readAll()).object();
+            const QString exported = record.value("exported").toString();
+            if (exported.isEmpty())
+                continue;
+            made(exported, record);
+            const QDir exports = QFileInfo(exported).absoluteDir();
+            const QString base = QFileInfo(name).completeBaseName();
+            for (const QString &shape : exports.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+                for (const QString &version : QDir(exports.filePath(shape)).entryList({base + ".*"}, QDir::Files))
+                    made(exports.filePath(shape + "/" + version), record);
         }
     }
 
@@ -174,6 +216,7 @@ QVariantMap DesktopBridge::collect() const {
             {"origins", origins},
             {"kinds", kinds},
             {"scenes", scenes},
+            {"makers", makers},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},
             {"font", "qrc:/assets/fonts/Bitcount.ttf"}};
