@@ -373,30 +373,50 @@ ApplicationWindow {
     // Rows for some groups, `cols` cells wide: a header for each theme (on
     // All), for Oma Easel and for each section, then rows of cells; a
     // section's orphans start a row of their own, faded.
-    function rowsFor(list, cols, themeHeaders) {
+    // Lines for some groups, `cols` cells across `width`: a header for each
+    // theme (on All), then lines of tiles. A tile is a section (Original,
+    // Saved, a draft age) sized to its images; tiles flow left to right and
+    // wrap to a new line when the next one doesn't fit. Orphans close their
+    // tile, faded.
+    readonly property real tileGap: 18
+    function rowsFor(list, cols, themeHeaders, width) {
+        const cw = width / cols;
         let rows = [];
-        const chunk = (items, orphan) => {
-            for (let n = 0; n < items.length; n += cols)
-                rows.push({cells: items.slice(n, n + cols), orphan: orphan});
-        };
         for (const g of list) {
             if (themeHeaders)
                 rows.push({header: "theme", theme: g.theme, count: g.count});
-            let easelShown = false;
+            let line = null;
             for (const sec of g.sections) {
-                if (sec.kind === "draft" && !easelShown) {
-                    rows.push({header: "drafts", count: g.drafts});
-                    easelShown = true;
+                const all = sec.items.concat(sec.orphans);
+                if (!all.length)
+                    continue;
+                let w = Math.min(all.length, cols);
+                if (!line || line.used + tileGap + w * cw > width + .5) {
+                    line = {tiles: [], used: -tileGap, height: 0};
+                    rows.push(line);
                 }
-                rows.push({header: "section", kind: sec.kind, title: sec.title, count: sec.items.length + sec.orphans.length, orphans: sec.orphans});
-                chunk(sec.items, false);
-                chunk(sec.orphans, true);
+                let cells = [];
+                for (let n = 0; n < all.length; n += w)
+                    cells.push({cells: all.slice(n, n + w)});
+                const tile = {
+                    header: "section",
+                    kind: sec.kind,
+                    title: sec.kind === "draft" ? "Drafts · " + sec.title : sec.title,
+                    count: all.length,
+                    orphans: sec.orphans,
+                    width: w * cw,
+                    rows: cells,
+                    height: 26 + cells.length * 94
+                };
+                line.tiles.push(tile);
+                line.used += tileGap + tile.width;
+                line.height = Math.max(line.height, tile.height);
             }
         }
         return rows;
     }
     function rowHeight(row) {
-        return row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : row.header ? 32 : 94;
+        return row.tiles ? row.height : row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : 94;
     }
     // On All, wide libraries lay out in columns, a theme to a column, each
     // to whichever column is shortest; a column takes at least four
@@ -412,7 +432,7 @@ ApplicationWindow {
             return null;
         let cols = Array.from({length: blockCount}, () => ({rows: [], height: 0}));
         for (const block of blocks) {
-            const rows = rowsFor(block, blockCells, filter === 0);
+            const rows = rowsFor(block, blockCells, filter === 0, blockWidth);
             const height = rows.reduce((h, r) => h + rowHeight(r), 0);
             const shortest = cols.reduce((m, c) => c.height < m.height ? c : m, cols[0]);
             shortest.rows = shortest.rows.concat(shortest.rows.length ? [{header: "gap"}] : [], rows);
@@ -429,17 +449,20 @@ ApplicationWindow {
                 rows.push({cells: shown.slice(n, n + columns), orphan: false});
             return rows;
         }
-        return masonry ? [{masonry: masonry}] : rowsFor(groups, columns, filter === 0);
+        return masonry ? [{masonry: masonry}] : rowsFor(groups, columns, filter === 0, gallery.width);
+    }
+    function holds(row, i) {
+        return row.cells ? row.cells.includes(i) : !!row.tiles && row.tiles.some(t => t.rows.some(r => r.cells.includes(i)));
     }
     function rowOf(i) {
-        return galleryRows.findIndex(r => r.cells && r.cells.includes(i));
+        return galleryRows.findIndex(r => holds(r, i));
     }
     // Scrolls the library to an image's row.
     function reveal(i) {
         if (masonry) {
             // Its column's rows above it give its place.
             for (const col of masonry) {
-                const at = col.rows.findIndex(r => r.cells && r.cells.includes(i));
+                const at = col.rows.findIndex(r => holds(r, i));
                 if (at < 0)
                     continue;
                 const y = col.rows.slice(0, at).reduce((h, r) => h + rowHeight(r), 0);
@@ -1304,6 +1327,44 @@ ApplicationWindow {
             color: "#e8e8e8"
         }
     }
+    // One line of the library: a row, or tiles side by side, each a
+    // section's header over its rows of thumbnails.
+    component LibraryLine: Item {
+        id: lineItem
+        property var entry: ({})
+        property real cellWidth: 146
+        height: rowHeight(entry)
+        LibraryRow {
+            visible: !lineItem.entry.tiles
+            entry: lineItem.entry.tiles ? ({}) : lineItem.entry
+            width: lineItem.width
+            cellWidth: lineItem.cellWidth
+        }
+        Row {
+            spacing: tileGap
+            Repeater {
+                model: lineItem.entry.tiles || []
+                Column {
+                    readonly property var tile: modelData
+                    width: tile.width
+                    LibraryRow {
+                        entry: tile
+                        width: tile.width
+                        height: 26
+                        cellWidth: lineItem.cellWidth
+                    }
+                    Repeater {
+                        model: tile.rows
+                        LibraryRow {
+                            entry: modelData
+                            width: tile.width
+                            cellWidth: lineItem.cellWidth
+                        }
+                    }
+                }
+            }
+        }
+    }
     // One row of the library: a header, or a row of thumbnails.
     component LibraryRow: Item {
         id: rowItem
@@ -1356,45 +1417,35 @@ ApplicationWindow {
                 Layout.fillWidth: true
             }
         }
-        // Drafts head their sections by age.
-        RowLayout {
-            visible: rowItem.entry.header === "drafts"
-            anchors.fill: parent
-            anchors.leftMargin: 3
-            anchors.topMargin: 6
-            spacing: 6
-            Txt {
-                text: "Drafts"
-                font.bold: true
-            }
-            Txt {
-                Layout.fillWidth: true
-                text: (rowItem.entry.count || 0) + " · candidates not saved to a theme, by age"
-                color: subtle
-            }
-        }
         // A section: Original, Saved, or how long ago a draft was made.
         // Its orphans are suggested for deletion.
         RowLayout {
             objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
             visible: rowItem.entry.header === "section"
             anchors.fill: parent
-            anchors.leftMargin: rowItem.entry.kind === "draft" ? 14 : 3
+            anchors.leftMargin: 3
+            anchors.rightMargin: 3
             anchors.topMargin: 4
             spacing: 6
+            // A tile one or two thumbnails wide keeps to the essentials.
+            readonly property bool narrow: rowItem.width < 460
             Txt {
                 text: rowItem.entry.title || ""
-                font.bold: rowItem.entry.kind !== "draft"
+                font.bold: true
                 color: rowItem.entry.kind === "draft" ? ink : subtle
             }
+            // The count, unless they are all orphans and the next says so.
             Txt {
-                text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : "")
+                readonly property int orphanCount: (rowItem.entry.orphans || []).length
+                visible: orphanCount < (rowItem.entry.count || 0)
+                text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")
                 color: subtle
             }
             Txt {
                 Layout.fillWidth: true
+                Layout.minimumWidth: implicitWidth
                 visible: (rowItem.entry.orphans || []).length > 0
-                text: "· " + (rowItem.entry.orphans || []).length + " orphaned · suggested for deletion"
+                text: (rowItem.entry.orphans || []).length + (parent.narrow ? " orphaned" : " orphaned · suggested for deletion")
                 color: subtle
             }
             Item {
@@ -1405,7 +1456,9 @@ ApplicationWindow {
                 objectName: "select-orphans"
                 visible: live && (rowItem.entry.orphans || []).length > 0
                 implicitHeight: 22
-                text: "Select orphans"
+                text: parent.narrow ? "Select" : "Select orphans"
+                ToolTip.visible: hovered && parent.narrow
+                ToolTip.text: "Select the orphans, suggested for deletion"
                 onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
             }
         }
@@ -1430,7 +1483,7 @@ ApplicationWindow {
                             objectName: "thumb-" + imageIndex
                             art: imageIndex
                             // Orphans are faded: suggested for deletion.
-                            opacity: rowItem.entry.orphan && !isPicked ? .6 : 1
+                            opacity: filter !== 3 && orphaned(imageIndex) && !isPicked ? .6 : 1
                             x: 4
                             y: 4
                             width: parent.width - 8
@@ -2737,7 +2790,7 @@ ApplicationWindow {
                         delegate: Item {
                             width: gallery.width
                             height: modelData.masonry ? Math.max(...modelData.masonry.map(c => c.height)) : rowHeight(modelData)
-                            LibraryRow {
+                            LibraryLine {
                                 visible: !modelData.masonry
                                 entry: modelData.masonry ? ({}) : modelData
                                 width: gallery.width
@@ -2752,7 +2805,7 @@ ApplicationWindow {
                                         width: blockWidth
                                         Repeater {
                                             model: modelData.rows
-                                            LibraryRow {
+                                            LibraryLine {
                                                 entry: modelData
                                                 width: blockWidth
                                                 cellWidth: blockWidth / blockCells
