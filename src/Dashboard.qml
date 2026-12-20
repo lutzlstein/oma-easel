@@ -337,6 +337,19 @@ ApplicationWindow {
     function byEasel(art) {
         return art >= 0 && art < pics.length && (kind(art) === "generated" || !!makers[pics[art]]);
     }
+    // One line on where an image came from, for the Image Details panel.
+    function provenance(art) {
+        if (art < 0 || art >= pics.length)
+            return "";
+        const theme = origin(art) || "";
+        if (byEasel(art))
+            return ["Oma Easel", madeWith(art), madeOn(art)].filter(t => t).join(" · ");
+        if (kind(art) === "shipped")
+            return "Shipped with " + theme + " · locked";
+        if (kind(art) === "theme")
+            return "Added to " + theme;
+        return theme ? "Imported · " + theme : "Imported";
+    }
     // When it was made, for Image Details: "Nov 6, 2026", or "".
     function madeOn(art) {
         const record = art >= 0 ? makers[pics[art]] : null;
@@ -1372,28 +1385,76 @@ ApplicationWindow {
                             }
                         }
                     }
-                    Rule {}
-                    RowLayout {
+                    // Image Details for the selected image, pinned under the
+                    // controls: its name and actions, then where it came from.
+                    Rectangle {
+                        objectName: "details-panel"
                         Layout.fillWidth: true
-                        Btn {
-                            text: favorites.includes(selected) ? "★" : "☆"
-                            onClicked: favorites = toggle(favorites, selected)
-                        }
-                        Txt {
-                            Layout.fillWidth: true
-                            Layout.preferredWidth: 1
-                            text: label(selected)
-                            color: subtle
-                        }
-                        Btn {
-                            visible: trashable
-                            text: "Trash"
-                            onClicked: trashSelected()
-                        }
-                        Btn {
-                            text: "Details"
-                            active: inspect
-                            onClicked: inspect = !inspect
+                        implicitHeight: detailsRows.implicitHeight + 12
+                        color: panel
+                        border.color: line
+                        border.width: 1
+                        ColumnLayout {
+                            id: detailsRows
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            anchors.leftMargin: 4
+                            spacing: 2
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Btn {
+                                    text: favorites.includes(selected) ? "★" : "☆"
+                                    onClicked: favorites = toggle(favorites, selected)
+                                }
+                                Txt {
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: label(selected)
+                                    elide: Text.ElideRight
+                                }
+                                Btn {
+                                    visible: trashable
+                                    text: "Trash"
+                                    onClicked: trashSelected()
+                                }
+                                Btn {
+                                    text: "Details"
+                                    active: inspect
+                                    onClicked: inspect = !inspect
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 9
+                                Layout.rightMargin: 6
+                                Layout.preferredHeight: 22
+                                spacing: 7
+                                Badge {
+                                    visible: byEasel(selected)
+                                    size: 18
+                                }
+                                Lock {
+                                    visible: kind(selected) === "shipped"
+                                }
+                                Txt {
+                                    objectName: "details-origin"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: provenance(selected)
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    elide: Text.ElideRight
+                                    ToolTip.visible: originHover.containsMouse && truncated
+                                    ToolTip.text: text
+                                    MouseArea {
+                                        id: originHover
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        acceptedButtons: Qt.NoButton
+                                    }
+                                }
+                            }
                         }
                     }
                     Btn {
