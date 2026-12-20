@@ -6,6 +6,10 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QImageReader>
+#include <QDirIterator>
+#include <QProcess>
+#include <QStandardPaths>
+#include <algorithm>
 #include <QRunnable>
 #include <QSaveFile>
 #include <QUrl>
@@ -37,6 +41,37 @@ private:
 Thumbnails::Thumbnails(const QString &cacheFolder)
     : QQuickAsyncImageProvider(), m_folder(cacheFolder + "/thumbs") {
     m_pool.setMaxThreadCount(qMax(2, QThread::idealThreadCount() / 2));
+    const QString folder = m_folder;
+    m_pool.start([folder] { prune(folder); });
+}
+
+bool Thumbnails::isVideo(const QString &path) {
+    static const QStringList kinds{"mp4", "webm", "mkv", "mov", "m4v"};
+    return kinds.contains(QFileInfo(path).suffix().toLower());
+}
+
+int Thumbnails::prune(const QString &folder, int maxAgeDays, qint64 maxBytes) {
+    struct Copy {
+        QString path;
+        QDateTime used;
+        qint64 size;
+    };
+    QList<Copy> copies;
+    QDirIterator it(folder, {"*.jpg"}, QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo info(it.next());
+        copies.append({info.filePath(), info.lastModified(), info.size()});
+    }
+    std::sort(copies.begin(), copies.end(), [](const Copy &a, const Copy &b) { return a.used > b.used; });
+    const QDateTime cutoff = QDateTime::currentDateTime().addDays(-maxAgeDays);
+    qint64 total = 0;
+    int removed = 0;
+    for (const Copy &copy : copies) {
+        total += copy.size;
+        if ((copy.used < cutoff || total > maxBytes) && QFile::remove(copy.path))
+            removed++;
+    }
+    return removed;
 }
 
 int Thumbnails::bucketFor(const QSize &requested) {
@@ -62,8 +97,33 @@ QString Thumbnails::cached(const QString &folder, const QString &path, int bucke
          + QString::number(info.lastModified().toMSecsSinceEpoch()) + '|' + QString::number(bucket)).toUtf8(),
         QCryptographicHash::Sha1).toHex();
     const QString copy = folder + "/" + key.left(2) + "/" + key + ".jpg";
-    if (QFileInfo::exists(copy))
+    if (QFileInfo::exists(copy)) {
+        // Its date says when it was last used, for pruning.
+        QFile used(copy);
+        if (QFileInfo(copy).lastModified().daysTo(QDateTime::currentDateTime()) >= 1 && used.open(QIODevice::ReadWrite))
+            used.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
         return copy;
+    }
+    // A video's copy is a frame a second in, scaled down by ffmpeg.
+    if (isVideo(path)) {
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (ffmpeg.isEmpty())
+            return {};
+        QDir().mkpath(QFileInfo(copy).absolutePath());
+        QProcess process;
+        process.start(ffmpeg, {"-v", "error", "-y", "-ss", "1", "-i", path, "-frames:v", "1", "-vf",
+                               QString("scale='min(%1,iw)':'min(%1,ih)':force_original_aspect_ratio=decrease").arg(bucket),
+                               "-q:v", "3", copy});
+        if (!process.waitForFinished(20000) || process.exitCode() != 0 || !QFileInfo::exists(copy)) {
+            // Shorter than a second: its first frame.
+            process.start(ffmpeg, {"-v", "error", "-y", "-i", path, "-frames:v", "1", "-vf",
+                                   QString("scale='min(%1,iw)':'min(%1,ih)':force_original_aspect_ratio=decrease").arg(bucket),
+                                   "-q:v", "3", copy});
+            if (!process.waitForFinished(20000) || process.exitCode() != 0 || !QFileInfo::exists(copy))
+                return {};
+        }
+        return copy;
+    }
 
     QImageReader reader(path);
     reader.setAutoTransform(true);

@@ -1535,6 +1535,32 @@ private slots:
         QVERIFY(Thumbnails::cached(folder, dir.filePath("gone.png"), 400).isEmpty());
         QCOMPARE(Thumbnails::bucketFor(QSize(360, 0)), 400);
         QCOMPARE(Thumbnails::bucketFor(QSize(1500, 0)), 1600);
+
+        // Copies unused for 30 days go; recent ones stay.
+        {
+            QFile old(copy);
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTime().addDays(-40), QFileDevice::FileModificationTime));
+        }
+        QCOMPARE(Thumbnails::prune(folder), 1);
+        QVERIFY(!QFileInfo::exists(copy));
+        const QString again = Thumbnails::cached(folder, dir.filePath("big.png"), 400);
+        QCOMPARE(Thumbnails::prune(folder), 0);
+        // Past the size cap, the least recently used go first.
+        QCOMPARE(Thumbnails::prune(folder, 30, 1), 1);
+        QVERIFY(!QFileInfo::exists(again));
+
+        // A video's copy is one of its frames.
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (!ffmpeg.isEmpty()) {
+            QProcess make;
+            make.start(ffmpeg, {"-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=1280x720:d=2", "-pix_fmt", "yuv420p", dir.filePath("motion.mp4")});
+            QVERIFY(make.waitForFinished(30000) && make.exitCode() == 0);
+            QVERIFY(Thumbnails::isVideo(dir.filePath("motion.mp4")));
+            const QString frame = Thumbnails::cached(folder, dir.filePath("motion.mp4"), 400);
+            QVERIFY(frame.startsWith(folder));
+            QCOMPARE(QImage(frame).size(), QSize(400, 225));
+        }
     }
 
     void setsAndTheirBackgroundsAreDeleted()
