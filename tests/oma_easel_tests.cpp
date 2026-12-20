@@ -1231,6 +1231,65 @@ private slots:
         QCOMPARE(QFileInfo(again->master).fileName(), QString("3-second.png"));
     }
 
+    void renamesCarryTheFileAlong()
+    {
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("ImageMagick is not installed.");
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#111111\"\n");
+        write(paths.stockThemes + "/nord/backgrounds/1-fjord.png", "x");
+        write(paths.currentThemeName, "nord\n");
+        const Library library(paths);
+        QString error;
+        const QString batch = library.createBatch("nord", {{"scene", "Quiet fjord"}, {"backend", "codex"}}, &error);
+        QImage image(240, 100, QImage::Format_RGB32);
+        image.fill(QColor("#334455"));
+        QVERIFY(image.save(Library::candidatePath(batch, 0)));
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+
+        // Library artwork keeps its file; the name goes with it into a theme.
+        const QString candidate = QFileInfo(Library::candidatePath(batch, 0)).canonicalFilePath();
+        QVariantMap result = desktop.rename(QUrl::fromLocalFile(candidate).toString(), "Golden Canyons at Dusk");
+        QVERIFY(result.value("ok").toBool());
+        QCOMPARE(QUrl(result.value("image").toString()).toLocalFile(), candidate);
+        const auto kept = library.keep(candidate, *ThemeLibrary(paths).load("nord"), Target{120, 50, {}}, {}, &error);
+        QVERIFY2(kept, qPrintable(error));
+        QCOMPARE(QFileInfo(kept->exported).fileName(), QString("2-golden-canyons-dusk.webp"));
+        QCOMPARE(library.nameOf(kept->exported), QString("Golden Canyons at Dusk"));
+        write(paths.userBackgrounds + "/nord/9x16/2-golden-canyons-dusk.png", "x");
+        write(paths.data + "/sets.json", "[{\"background\": \"" + QUrl::fromLocalFile(QFileInfo(kept->exported).canonicalFilePath()).toString().toUtf8() + "\"}]");
+
+        // A theme background is renamed on disk with its version and master.
+        const QString exported = QFileInfo(kept->exported).canonicalFilePath();
+        result = desktop.rename(QUrl::fromLocalFile(exported).toString(), "Canyon Morning");
+        QVERIFY(result.value("ok").toBool());
+        const QString renamed = paths.userBackgrounds + "/nord/2-canyon-morning.webp";
+        QCOMPARE(QFileInfo(QUrl(result.value("image").toString()).toLocalFile()).fileName(), QString("2-canyon-morning.webp"));
+        QVERIFY(QFileInfo::exists(renamed));
+        QVERIFY(!QFileInfo::exists(exported));
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9x16/2-canyon-morning.png"));
+        QVERIFY(QFileInfo::exists(paths.data + "/nord/2-canyon-morning.png"));
+        QFile record(paths.data + "/nord/2-canyon-morning.json");
+        QVERIFY(record.open(QIODevice::ReadOnly));
+        QVERIFY(QJsonDocument::fromJson(record.readAll()).object().value("exported").toString().endsWith("/2-canyon-morning.webp"));
+        QFile sets(paths.data + "/sets.json");
+        QVERIFY(sets.open(QIODevice::ReadOnly));
+        QVERIFY(sets.readAll().contains("2-canyon-morning.webp"));
+        const QVariantMap data = desktop.collect();
+        QCOMPARE(data.value("names").toMap().value(QUrl::fromLocalFile(QFileInfo(renamed).canonicalFilePath()).toString()).toString(),
+                 QString("Canyon Morning"));
+        QVERIFY(data.value("makers").toMap().contains(QUrl::fromLocalFile(QFileInfo(renamed).canonicalFilePath()).toString()));
+
+        // What the theme shipped with is locked.
+        result = desktop.rename(QUrl::fromLocalFile(QFileInfo(paths.stockThemes + "/nord/backgrounds/1-fjord.png").canonicalFilePath()).toString(), "Mine");
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(paths.stockThemes + "/nord/backgrounds/1-fjord.png"));
+    }
+
     void dashboardShowsImportsAndGenerations()
     {
         QTemporaryDir dir;
@@ -1258,7 +1317,11 @@ private slots:
         bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
         DesktopBridge desktop(paths, bridge);
         const QVariantMap data = desktop.collect();
-        QCOMPARE(data.value("kinds").toStringList(), QStringList({"theme", "generated"}));
+        QCOMPARE(data.value("kinds").toStringList(), QStringList({"shipped", "generated"}));
+        // The generation is credited to Oma Easel; the theme's own isn't.
+        const QVariantMap makers = data.value("makers").toMap();
+        QCOMPARE(makers.size(), 1);
+        QCOMPARE(makers.value(data.value("images").toStringList().at(1)).toMap().value("backend").toString(), QString("codex"));
 
         QFile page(":/Dashboard.qml");
         QVERIFY(page.open(QIODevice::ReadOnly));
@@ -1271,6 +1334,17 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         QObject *window = engine.rootObjects().first();
         QVERIFY(window->property("making").toBool());
+        // It opens on the Theme tab, the shipped background first.
+        QCOMPARE(window->property("filter").toInt(), 1);
+        QCOMPARE(window->property("library").toList().value(0).toInt(), 0);
+        QVariant credited;
+        QVERIFY(QMetaObject::invokeMethod(window, "byEasel", Q_RETURN_ARG(QVariant, credited), Q_ARG(QVariant, 1)));
+        QVERIFY(credited.toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "byEasel", Q_RETURN_ARG(QVariant, credited), Q_ARG(QVariant, 0)));
+        QVERIFY(!credited.toBool());
+        // Image Details names it, shows its file and credits Oma Easel.
+        window->setProperty("selected", 1);
+        window->setProperty("inspect", true);
         QVariant named;
         QVERIFY(QMetaObject::invokeMethod(window, "label", Q_RETURN_ARG(QVariant, named), Q_ARG(QVariant, 1)));
         QCOMPARE(named.toString(), QString("Misty harbor · 1"));
@@ -1281,6 +1355,12 @@ private slots:
         quick->resize(1360, 880);
         quick->show();
         QVERIFY(QTest::qWaitForWindowExposed(quick));
+        QQuickItem *nameField = nullptr;
+        QTRY_VERIFY((nameField = findItem(quick->contentItem(), "image-name")) && nameField->isVisible());
+        QCOMPARE(nameField->property("text").toString(), QString("Misty harbor · 1"));
+        QCOMPARE(findItem(quick->contentItem(), "image-file")->property("text").toString(), QString("candidate-1.png"));
+        QVERIFY(findItem(quick->contentItem(), "attribution")->isVisible());
+        window->setProperty("inspect", false);
         window->setProperty("filter", 0);
         // Even from the Image view: dragging brings the displays back.
         window->setProperty("view", 1);
@@ -1298,6 +1378,20 @@ private slots:
         QTRY_COMPARE(window->property("staged").toList().value(0).toInt(), 1);
         // The thumbnail itself stays in its cell.
         QCOMPARE(thumb->x(), 4.0);
+
+        // Dropped on the references, it becomes one.
+        {
+            auto *zone = findItem(quick->contentItem(), "reference-drop");
+            QVERIFY(zone);
+            QTest::qWait(50);
+            const QPoint start = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+            const QPoint end = zone->mapToScene(QPointF(zone->width() / 2, zone->height() / 2)).toPoint();
+            QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, start);
+            for (int step = 1; step <= 20; ++step)
+                QTest::mouseMove(quick, start + (end - start) * step / 20, 10);
+            QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, end, 10);
+            QTRY_COMPARE(window->property("refs").toList(), (QVariantList{1}));
+        }
 
         // An import is copied into the library and shows as a result.
         studio.importFiles({dir.filePath("download.png")});
@@ -1348,6 +1442,11 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "generate"));
         QVERIFY(studio.manualPrompt().contains("Northern lights over a fjord"));
         QCOMPARE(studio.count(), 2);
+        // Files from the file manager become references too.
+        const int refsBefore = window->property("refs").toList().size();
+        QVERIFY(QMetaObject::invokeMethod(window, "addReferenceFiles",
+                                          Q_ARG(QVariant, QVariantList{QUrl::fromLocalFile(dir.filePath("download.png")).toString()})));
+        QCOMPARE(window->property("refs").toList().size(), refsBefore + 1);
     }
 
     void dashboardDoubleClickedSetStagesWholeSet()

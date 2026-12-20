@@ -2,11 +2,14 @@
 """Draw the pixel terminal mark from src/Dashboard.qml as SVG.
 
 Writes docs/logo.svg (for dark backgrounds), docs/logo-light.svg (for light
-backgrounds) and pkgbuild/oma-easel.svg (the launcher icon). Run it again
+backgrounds), pkgbuild/oma-easel.svg (the launcher icon) and
+src/assets/badge.png (the corner badge on images Oma Easel made, rendered
+with ImageMagick so the app needs no SVG support). Run it again
 whenever the mark's rows or hues change.
 """
 import json
 import re
+import subprocess
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -53,3 +56,5 @@ def icon():
 (root / "docs/logo.svg").write_text(mark(dark, "The dashboard header mark from src/Dashboard.qml, for dark backgrounds."))
 (root / "docs/logo-light.svg").write_text(mark(light, "The dashboard header mark from src/Dashboard.qml, for light backgrounds."))
 (root / "pkgbuild/oma-easel.svg").write_text(icon())
+subprocess.run(["magick", "-background", "none", "-density", "384", str(root / "docs/logo.svg"),
+                "-resize", "228x192", str(root / "src/assets/badge.png")], check=True)

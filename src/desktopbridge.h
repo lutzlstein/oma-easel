@@ -93,6 +93,13 @@ public:
     // Moves generated or imported artwork to the trash; anything else is
     // refused. Returns {ok, message}.
     Q_INVOKABLE QVariantMap trash(const QString &image);
+    // Gives an image a human name. A background added to a theme also takes
+    // it as its file name ("7-golden-canyons.webp"), versions and master
+    // included, unless it's on the desktop right now; library artwork keeps
+    // its file and is exported under the name. Shipped backgrounds are
+    // locked. Returns {ok, message, image (its URL now), name}.
+    Q_INVOKABLE QVariantMap rename(const QString &image, const QString &name);
+    Q_INVOKABLE void copyText(const QString &text) const;
 
 signals:
     void perScreenChanged();

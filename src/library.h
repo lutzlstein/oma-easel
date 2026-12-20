@@ -72,6 +72,13 @@ public:
     // Moves an added background, its master, and its sidecar to the trash.
     bool remove(const QString &exported, const QString &themeSlug, QString *error) const;
 
+    // Names people gave images, by path, in names.json in the data folder.
+    // An empty name forgets it; renaming moves a name to the new path.
+    QString nameOf(const QString &path) const;
+    QHash<QString, QString> names() const;
+    bool setName(const QString &path, const QString &name) const;
+    bool moveName(const QString &from, const QString &to) const;
+
     static QString slugify(const QString &text, int maxWords = 5);
     static int nextNumber(const QStringList &fileNames);
 
