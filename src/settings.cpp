@@ -16,6 +16,10 @@ Settings::Settings(const QString &file, QObject *parent) : QObject(parent), m_fi
     m_backend = json.value("backend").toString();
     m_openaiModel = json.value("openaiModel").toString(defaultOpenaiModel);
     m_geminiModel = json.value("geminiModel").toString(defaultGeminiModel);
+    // Google shut these preview models down; a saved one would only fail.
+    if (QStringList{"gemini-3.1-flash-image-preview", "gemini-3-pro-image-preview", "gemini-2.5-flash-image-preview"}
+            .contains(m_geminiModel))
+        m_geminiModel = defaultGeminiModel;
     m_exportFormat = json.value("exportFormat").toString("webp");
     m_exportQuality = std::clamp(json.value("exportQuality").toInt(85), 40, 100);
     m_exportFolder = json.value("exportFolder").toString();

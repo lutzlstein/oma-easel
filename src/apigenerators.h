@@ -59,6 +59,7 @@ public:
     void start(const Request &request) override;
 
     static QJsonObject body(const QString &prompt, const QStringList &references, const Target &target);
+    static QString aspectRatio(const Target &target);
     static QByteArray decode(const QJsonObject &response, QString *error);
 
 protected:

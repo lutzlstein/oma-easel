@@ -50,7 +50,7 @@ public:
     Q_INVOKABLE void setExtraExportFolder(const QString &themeSlug, const QString &folder);
 
     static constexpr const char *defaultOpenaiModel = "gpt-image-2";
-    static constexpr const char *defaultGeminiModel = "gemini-3.1-flash-image-preview";
+    static constexpr const char *defaultGeminiModel = "gemini-nano-banana-2.1";
 
 signals:
     void changed();

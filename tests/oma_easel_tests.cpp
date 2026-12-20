@@ -1005,6 +1005,26 @@ private slots:
         QCOMPARE(parts.at(1).toObject().value("inline_data").toObject().value("mime_type").toString(), QString("image/png"));
     }
 
+    void geminiAsksOnlyForRatiosItTakes()
+    {
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{3440, 1440, {}}), QString("21:9"));
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{5120, 1440, {}}), QString("21:9"));
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{2560, 1600, {}}), QString("3:2"));
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{2256, 1504, {}}), QString("3:2"));
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{1080, 2400, {}}), QString("9:16"));
+        QCOMPARE(GeminiGenerator::aspectRatio(Target{1600, 2560, {}}), QString("2:3"));
+    }
+
+    void retiredGeminiModelFallsBackToDefault()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("settings.json");
+        write(file, R"({"geminiModel": "gemini-3.1-flash-image-preview"})");
+        QCOMPARE(Settings(file).geminiModel(), QString(Settings::defaultGeminiModel));
+        write(file, R"({"geminiModel": "my-own-model"})");
+        QCOMPARE(Settings(file).geminiModel(), QString("my-own-model"));
+    }
+
     void settingsPersist()
     {
         QTemporaryDir dir;
