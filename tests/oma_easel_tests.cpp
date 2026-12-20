@@ -1350,6 +1350,66 @@ private slots:
         QCOMPARE(studio.count(), 2);
     }
 
+    void dashboardDoubleClickedSetStagesWholeSet()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QImage wide(120, 50, QImage::Format_RGB32);
+        wide.fill(Qt::blue);
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        wide.fill(Qt::red);
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/2-dune.png"));
+
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "manual";
+        options.monitors = {{"DP-3", 120, 50}, {"DP-2", 50, 90}};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}, {"DP-2", 50, 90}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        QVERIFY(quick);
+        QCOMPARE(window->property("screens").toList().size(), 2);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+
+        // A set of image 0 on the first display and 1 on the second, while
+        // the second display is selected and shows something else.
+        window->setProperty("sets", QVariantList{QVariantMap{{"name", "Pair"}, {"theme", "nord"}, {"items", QVariantList{0, 1}}}});
+        window->setProperty("staged", QVariantList{1, 0});
+        window->setProperty("target", 1);
+        window->setProperty("filter", 3);
+        QQuickItem *thumb = nullptr;
+        QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-0")) && thumb->width() > 0 && thumb->isVisible());
+        QTest::qWait(50);
+        const QPoint at = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+        // Double-clicking stages the whole set, not its first image on the
+        // selected display.
+        QTest::mouseDClick(quick, Qt::LeftButton, Qt::NoModifier, at);
+        QTRY_COMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
+        QTest::qWait(50);
+        QCOMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
+    }
+
     void dashboardAppliesEachDisplaysImage()
     {
         QTemporaryDir dir;

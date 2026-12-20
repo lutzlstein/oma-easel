@@ -1501,7 +1501,12 @@ ApplicationWindow {
                                             expanded = false;
                                             page = 0;
                                         }
-                                        onDoubleClicked: assign(imageIndex, target)
+                                        // A set's first click already staged all of it; the second
+                                        // click must not put its first image on the selected display.
+                                        onDoubleClicked: {
+                                            if (filter !== 3)
+                                                assign(imageIndex, target);
+                                        }
                                         ToolTip.visible: containsMouse && !thumb.Drag.active
                                         ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
                                     }
