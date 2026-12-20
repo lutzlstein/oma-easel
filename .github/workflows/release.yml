@@ -1,0 +1,51 @@
+name: Release package
+
+# Builds the Arch package from each v* tag (and again whenever a tag is moved)
+# and attaches it to that tag's release as oma-easel-x86_64.pkg.tar.zst, the
+# file the README's install command downloads. Run it by hand on a tag to
+# rebuild that release's package.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed git github-cli qt6-base qt6-declarative
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+
+      - name: Check the tag matches the package version
+        run: |
+          git config --system --add safe.directory '*'
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "Run this on a v* tag, not $GITHUB_REF"; exit 1 ;; esac
+          version=$(startdir="$PWD/pkgbuild"; . pkgbuild/PKGBUILD; echo "$pkgver-$pkgrel")
+          echo "Package version $version"
+          case "$version" in "${GITHUB_REF_NAME#v}"-*) ;; *) echo "pkgbuild/PKGBUILD builds $version, not ${GITHUB_REF_NAME#v}"; exit 1 ;; esac
+          echo "PKG_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build the package
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          # Runtime dependencies aren't needed to build, so skip the dependency check (-d).
+          su builder -c 'cd pkgbuild && makepkg -d --noconfirm'
+          cp "pkgbuild/oma-easel-$PKG_VERSION-x86_64.pkg.tar.zst" oma-easel-x86_64.pkg.tar.zst
+
+      - name: Attach it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Oma Easel ${GITHUB_REF_NAME#v}" --notes ""
+          gh release upload "$GITHUB_REF_NAME" oma-easel-x86_64.pkg.tar.zst --clobber
