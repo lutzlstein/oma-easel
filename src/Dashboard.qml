@@ -697,8 +697,8 @@ ApplicationWindow {
         property bool showLabel: true
         property bool active: false
         implicitHeight: 24
-        leftPadding: 6
-        rightPadding: 6
+        leftPadding: 8
+        rightPadding: 8
         topPadding: 0
         bottomPadding: 0
         hoverEnabled: true
@@ -722,7 +722,15 @@ ApplicationWindow {
             Txt {
                 id: tipLabel
                 visible: tipButton.showLabel
-                anchors.verticalCenter: parent.verticalCenter
+                // Centers the capitals, not the line box, on the icon: the
+                // baseline sits half a capital height below the middle.
+                anchors.baseline: parent.verticalCenter
+                anchors.baselineOffset: capital.tightBoundingRect.height / 2
+                TextMetrics {
+                    id: capital
+                    font: tipLabel.font
+                    text: "H"
+                }
                 text: tipButton.text
                 color: tipButton.tint
                 font.bold: tipButton.active
@@ -737,7 +745,7 @@ ApplicationWindow {
         property int art: -1
         property int display: -1
         readonly property bool narrow: width < 340
-        implicitHeight: 26
+        implicitHeight: 30
         color: Qt.alpha(bg, .85)
         border.color: line
         function pick() {
@@ -747,7 +755,7 @@ ApplicationWindow {
         }
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 1
+            anchors.margins: 3
             spacing: 0
             Tip {
                 visible: bar.display >= 0
@@ -1059,9 +1067,9 @@ ApplicationWindow {
                         Item {
                             visible: view === 0
                             anchors.centerIn: parent
-                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56 - 30) / spanH))
+                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56 - 34) / spanH))
                             width: spanW * factor
-                            height: spanH * factor + 30
+                            height: spanH * factor + 34
                             Repeater {
                                 model: screens
                                 Rectangle {
@@ -1121,7 +1129,7 @@ ApplicationWindow {
                             visible: view === 1
                             anchors.fill: parent
                             anchors.margins: 12
-                            anchors.bottomMargin: 12 + 30
+                            anchors.bottomMargin: 12 + 34
                             art: selected
                             fillMode: Image.PreserveAspectFit
                         }
