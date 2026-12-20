@@ -1,6 +1,8 @@
 #include "desktopbridge.h"
 
+#include <QClipboard>
 #include <QDir>
+#include <QGuiApplication>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
@@ -186,6 +188,12 @@ QVariantMap DesktopBridge::collect() const {
         }
     }
 
+    // Names people gave images.
+    QVariantMap names;
+    const auto given = Library(m_paths).names();
+    for (auto it = given.begin(); it != given.end(); ++it)
+        names.insert(QUrl::fromLocalFile(canonical(it.key())).toString(), it.value());
+
     QList<Monitor> found = monitors();
     std::stable_sort(found.begin(), found.end(), [](const Monitor &a, const Monitor &b) {
         return double(a.width) * a.height / (a.scale * a.scale) > double(b.width) * b.height / (b.scale * b.scale);
@@ -217,6 +225,7 @@ QVariantMap DesktopBridge::collect() const {
             {"kinds", kinds},
             {"scenes", scenes},
             {"makers", makers},
+            {"names", names},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},
             {"font", "qrc:/assets/fonts/Bitcount.ttf"}};
@@ -243,6 +252,100 @@ QVariantMap DesktopBridge::trash(const QString &image) {
     if (!QFile::moveToTrash(path))
         return {{"ok", false}, {"message", tr("Could not move %1 to the trash.").arg(shortName(path))}};
     return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}};
+}
+
+void DesktopBridge::copyText(const QString &text) const {
+    QGuiApplication::clipboard()->setText(text);
+}
+
+QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
+    const QString path = canonical(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
+    const QString wanted = name.simplified();
+    const Library library(m_paths);
+    auto result = [&](bool ok, const QString &message, const QString &at) {
+        return QVariantMap{{"ok", ok}, {"message", message}, {"image", QUrl::fromLocalFile(at).toString()},
+                           {"name", ok ? wanted : library.nameOf(path)}};
+    };
+    const QString backgrounds = canonical(m_paths.userBackgrounds) + "/";
+    const bool added = path.startsWith(backgrounds) && path.mid(backgrounds.size()).count('/') == 1;
+    if (!added && !path.startsWith(canonical(m_paths.artwork) + "/"))
+        return result(false, tr("Backgrounds a theme shipped with are locked."), path);
+    if (!library.setName(path, wanted))
+        return result(false, tr("Could not save the name."), path);
+    if (!added)
+        return result(true, wanted.isEmpty() ? tr("Name cleared.") : tr("Renamed to %1.").arg(wanted), path);
+
+    // A background in a theme: its file name follows, keeping its number.
+    const QFileInfo info(path);
+    const QString oldBase = info.completeBaseName();
+    const QString number = QRegularExpression("^\\d+-").match(oldBase).captured(0);
+    const QString newBase = number + Library::slugify(wanted.isEmpty() ? oldBase.mid(number.size()) : wanted, 8);
+    if (wanted.isEmpty() || newBase == oldBase)
+        return result(true, wanted.isEmpty() ? tr("Name cleared.") : tr("Renamed to %1.").arg(wanted), path);
+    const QString stateBackground = canonical(stateFolder(m_paths) + "/background");
+    if (stateBackground == path || shown().values().contains(path))
+        return result(true, tr("Renamed to %1. The file keeps its name while it's on the desktop.").arg(wanted), path);
+    const QDir exports = info.absoluteDir();
+    const QString target = exports.filePath(newBase + "." + info.suffix());
+    if (QFileInfo::exists(target) || !fileNamed(exports.path(), newBase).isEmpty())
+        return result(true, tr("Renamed to %1. %2 is taken, so the file keeps its name.").arg(wanted, newBase), path);
+
+    // The background, its versions for other shapes, and its master and
+    // record, which say where the export lives.
+    QList<QPair<QString, QString>> moves{{path, target}};
+    for (const QString &shape : exports.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        const QString version = fileNamed(exports.filePath(shape), oldBase);
+        if (!version.isEmpty())
+            moves.append({version, exports.filePath(shape + "/" + newBase + "." + QFileInfo(version).suffix())});
+    }
+    const QString theme = exports.dirName();
+    const QDir masters(m_paths.data + "/" + theme);
+    QStringList records;
+    for (const QString &folder : QStringList{""} + masters.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        for (const QString &extension : {".png", ".json"}) {
+            const QString from = masters.filePath((folder.isEmpty() ? "" : folder + "/") + oldBase + extension);
+            if (!QFileInfo::exists(from))
+                continue;
+            const QString to = masters.filePath((folder.isEmpty() ? "" : folder + "/") + newBase + extension);
+            moves.append({from, to});
+            if (extension == QString(".json"))
+                records << to;
+        }
+    QList<QPair<QString, QString>> done;
+    for (const auto &move : moves) {
+        if (!QFile::rename(move.first, move.second)) {
+            for (auto it = done.rbegin(); it != done.rend(); ++it)
+                QFile::rename(it->second, it->first);
+            return result(true, tr("Renamed to %1, but the file couldn't be renamed.").arg(wanted), path);
+        }
+        done.append(move);
+    }
+    // Records and saved sets point at the new files.
+    auto repoint = [&](QString text) {
+        for (const auto &move : done) {
+            text.replace(QUrl::fromLocalFile(move.first).toString(QUrl::FullyEncoded),
+                         QUrl::fromLocalFile(move.second).toString(QUrl::FullyEncoded));
+            text.replace(move.first, move.second);
+        }
+        return text;
+    };
+    for (const QString &file : records + QStringList{m_paths.data + "/sets.json"}) {
+        QFile in(file);
+        if (!in.open(QIODevice::ReadOnly))
+            continue;
+        const QString before = QString::fromUtf8(in.readAll());
+        in.close();
+        const QString after = repoint(before);
+        if (after == before)
+            continue;
+        QSaveFile out(file);
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(after.toUtf8());
+            out.commit();
+        }
+    }
+    library.moveName(path, target);
+    return result(true, tr("Renamed to %1 (%2).").arg(wanted, QFileInfo(target).fileName()), target);
 }
 
 QHash<QString, QString> DesktopBridge::shown() const {

@@ -111,7 +111,9 @@ ApplicationWindow {
             items: items
         };
     }
-    readonly property var pics: dataSet.images.concat(imports, added)
+    // A renamed file's new URL, by index; indices never change.
+    property var moved: ({})
+    readonly property var pics: dataSet.images.concat(imports, added).map((u, i) => moved[i] || u)
     Files.FileDialog {
         id: picker
         fileMode: making ? Files.FileDialog.OpenFiles : Files.FileDialog.OpenFile
@@ -241,15 +243,54 @@ ApplicationWindow {
             return library;
         return shippedFirst.concat(new Array(columns - shippedFirst.length % columns).fill(-1), rest);
     }
+    // An image's human-readable name: the one it was given, or one read
+    // from its file name ("7-golden-canyons.webp" is "Golden canyons").
     function label(i) {
         if (i < 0 || i >= pics.length)
             return "";
+        if (names[pics[i]])
+            return names[pics[i]];
         const parts = decodeURIComponent(pics[i]).split("/");
         const name = parts.pop().replace(/\.[^.]+$/, "");
         // Library candidates are named for their generation.
         if (/^candidate-\d+$/.test(name))
-            return (scenes[pics[i]] || parts.pop()) + " · " + name.split("-")[1];
-        return name.replace(/[-_]/g, " ");
+            return sentence((scenes[pics[i]] || parts.pop()) + " · " + name.split("-")[1]);
+        return sentence(name.replace(/^\d+-/, "").replace(/[-_]+/g, " ").trim() || name);
+    }
+    function sentence(text) {
+        return text.charAt(0).toUpperCase() + text.slice(1);
+    }
+    function fileName(i) {
+        return i >= 0 && i < pics.length ? decodeURIComponent(pics[i]).split("/").pop() : "";
+    }
+    property var names: dataSet.names || ({})
+    // Shipped backgrounds are locked; anything else can be named.
+    function renamable(i) {
+        return live && i >= 0 && i < pics.length && kind(i) !== "shipped" && !imports.includes(pics[i]);
+    }
+    function renameImage(i, text) {
+        if (!renamable(i) || text.trim() === label(i))
+            return;
+        const before = pics[i];
+        const result = desktop.rename(before, text.trim());
+        notify(result.message);
+        if (!result.ok)
+            return;
+        let n = Object.assign({}, names);
+        delete n[before];
+        if (result.name)
+            n[result.image] = result.name;
+        if (result.image !== before) {
+            let m = Object.assign({}, moved);
+            m[i] = result.image;
+            moved = m;
+            if (makers[before]) {
+                let k = Object.assign({}, makers);
+                k[result.image] = k[before];
+                makers = k;
+            }
+        }
+        names = n;
     }
     property var scenes: dataSet.scenes || ({})
     function notify(s) {
@@ -333,7 +374,7 @@ ApplicationWindow {
     }
     // Images Oma Easel made, in the library or added to a theme, from
     // collect()'s records; this session's generations count too.
-    readonly property var makers: dataSet.makers || ({})
+    property var makers: dataSet.makers || ({})
     function byEasel(art) {
         return art >= 0 && art < pics.length && (kind(art) === "generated" || !!makers[pics[art]]);
     }
@@ -1146,8 +1187,68 @@ ApplicationWindow {
                                 fillMode: Image.PreserveAspectFit
                             }
                             Section {
-                                visible: inspect || mode !== 0
-                                text: label(inspect ? selected : sourceArt)
+                                visible: !inspect && mode !== 0
+                                text: label(sourceArt)
+                            }
+                            // Image Details: the name (editable unless the
+                            // theme shipped it), then the file it lives in.
+                            TextField {
+                                id: imageName
+                                objectName: "image-name"
+                                visible: inspect
+                                Layout.fillWidth: true
+                                readOnly: !renamable(selected)
+                                text: label(selected)
+                                font.bold: true
+                                color: ink
+                                selectByMouse: true
+                                // Flush with the lines below until it's being edited.
+                                leftPadding: activeFocus ? 6 : 0
+                                ToolTip.visible: hovered && !activeFocus
+                                ToolTip.delay: 600
+                                ToolTip.text: readOnly ? "Shipped with the theme · locked" : "Click to rename · Enter to save"
+                                background: Rectangle {
+                                    color: imageName.activeFocus ? panel : "transparent"
+                                    border.color: imageName.activeFocus ? highlight : imageName.hovered && !imageName.readOnly ? line : "transparent"
+                                }
+                                onAccepted: {
+                                    renameImage(selected, text);
+                                    text = Qt.binding(() => label(selected));
+                                    work.forceActiveFocus();
+                                }
+                                onActiveFocusChanged: {
+                                    if (!activeFocus)
+                                        text = Qt.binding(() => label(selected));
+                                }
+                                Keys.onEscapePressed: work.forceActiveFocus()
+                            }
+                            RowLayout {
+                                visible: inspect
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Txt {
+                                    objectName: "image-file"
+                                    Layout.fillWidth: true
+                                    Layout.preferredWidth: 1
+                                    text: fileName(selected)
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    elide: Text.ElideMiddle
+                                }
+                                Btn {
+                                    visible: live
+                                    text: "Copy path"
+                                    onClicked: {
+                                        desktop.copyText(localPath(pics[selected]));
+                                        notify("Copied " + localPath(pics[selected]));
+                                    }
+                                }
+                                Btn {
+                                    text: "Open"
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Open in your image viewer"
+                                    onClicked: Qt.openUrlExternally(pics[selected])
+                                }
                             }
                             Txt {
                                 visible: inspect
