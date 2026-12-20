@@ -1258,7 +1258,11 @@ private slots:
         bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
         DesktopBridge desktop(paths, bridge);
         const QVariantMap data = desktop.collect();
-        QCOMPARE(data.value("kinds").toStringList(), QStringList({"theme", "generated"}));
+        QCOMPARE(data.value("kinds").toStringList(), QStringList({"shipped", "generated"}));
+        // The generation is credited to Oma Easel; the theme's own isn't.
+        const QVariantMap makers = data.value("makers").toMap();
+        QCOMPARE(makers.size(), 1);
+        QCOMPARE(makers.value(data.value("images").toStringList().at(1)).toMap().value("backend").toString(), QString("codex"));
 
         QFile page(":/Dashboard.qml");
         QVERIFY(page.open(QIODevice::ReadOnly));
@@ -1271,6 +1275,14 @@ private slots:
         QVERIFY(!engine.rootObjects().isEmpty());
         QObject *window = engine.rootObjects().first();
         QVERIFY(window->property("making").toBool());
+        // It opens on the Theme tab, the shipped background first.
+        QCOMPARE(window->property("filter").toInt(), 1);
+        QCOMPARE(window->property("library").toList().value(0).toInt(), 0);
+        QVariant credited;
+        QVERIFY(QMetaObject::invokeMethod(window, "byEasel", Q_RETURN_ARG(QVariant, credited), Q_ARG(QVariant, 1)));
+        QVERIFY(credited.toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "byEasel", Q_RETURN_ARG(QVariant, credited), Q_ARG(QVariant, 0)));
+        QVERIFY(!credited.toBool());
         QVariant named;
         QVERIFY(QMetaObject::invokeMethod(window, "label", Q_RETURN_ARG(QVariant, named), Q_ARG(QVariant, 1)));
         QCOMPARE(named.toString(), QString("Misty harbor · 1"));
