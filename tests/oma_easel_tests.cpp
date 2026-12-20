@@ -1379,6 +1379,20 @@ private slots:
         // The thumbnail itself stays in its cell.
         QCOMPARE(thumb->x(), 4.0);
 
+        // Dropped on the references, it becomes one.
+        {
+            auto *zone = findItem(quick->contentItem(), "reference-drop");
+            QVERIFY(zone);
+            QTest::qWait(50);
+            const QPoint start = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
+            const QPoint end = zone->mapToScene(QPointF(zone->width() / 2, zone->height() / 2)).toPoint();
+            QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, start);
+            for (int step = 1; step <= 20; ++step)
+                QTest::mouseMove(quick, start + (end - start) * step / 20, 10);
+            QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, end, 10);
+            QTRY_COMPARE(window->property("refs").toList(), (QVariantList{1}));
+        }
+
         // An import is copied into the library and shows as a result.
         studio.importFiles({dir.filePath("download.png")});
         const QVariantList cells = window->property("cells").toList();
@@ -1428,6 +1442,11 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(window, "generate"));
         QVERIFY(studio.manualPrompt().contains("Northern lights over a fjord"));
         QCOMPARE(studio.count(), 2);
+        // Files from the file manager become references too.
+        const int refsBefore = window->property("refs").toList().size();
+        QVERIFY(QMetaObject::invokeMethod(window, "addReferenceFiles",
+                                          Q_ARG(QVariant, QVariantList{QUrl::fromLocalFile(dir.filePath("download.png")).toString()})));
+        QCOMPARE(window->property("refs").toList().size(), refsBefore + 1);
     }
 
     void dashboardDoubleClickedSetStagesWholeSet()
