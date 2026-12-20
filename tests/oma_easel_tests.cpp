@@ -1685,6 +1685,9 @@ private slots:
         const QPoint at = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
         // Double-clicking stages the whole set, not its first image on the
         // selected display.
+        // Selecting one image of the set points out the other.
+        window->setProperty("selected", 0);
+        QCOMPARE(window->property("relatives").toList(), QVariantList{1});
         QTest::mouseDClick(quick, Qt::LeftButton, Qt::NoModifier, at);
         QTRY_COMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
         QTest::qWait(50);
