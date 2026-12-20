@@ -228,21 +228,11 @@ ApplicationWindow {
     property int relationship: 0
     property string message: ""
     property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
-    // On the Theme tab the backgrounds the theme shipped with lead, locked.
+    // On the Theme tab the backgrounds the theme shipped with come first.
     readonly property var shippedFirst: filter === 1 ? matching.filter(i => kind(i) === "shipped") : []
     property var library: filter === 1 ? shippedFirst.concat(matching.filter(i => kind(i) !== "shipped")) : matching
-    // What the gallery draws: on the Theme tab the shipped backgrounds get
-    // the top row to themselves, so the rest starts on a fresh row (-1 is
-    // an empty cell).
-    readonly property var galleryCells: {
-        if (filter === 3)
-            return sets;
-        const columns = Math.max(1, Math.floor(gallery.width / 146));
-        const rest = library.slice(shippedFirst.length);
-        if (!shippedFirst.length || !rest.length || shippedFirst.length % columns === 0)
-            return library;
-        return shippedFirst.concat(new Array(columns - shippedFirst.length % columns).fill(-1), rest);
-    }
+    // What the gallery draws: saved sets, or the library.
+    readonly property var galleryCells: filter === 3 ? sets : library
     // An image's human-readable name: the one it was given, or one read
     // from its file name ("7-golden-canyons.webp" is "Golden canyons").
     function label(i) {
