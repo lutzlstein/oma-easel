@@ -341,6 +341,25 @@ ApplicationWindow {
         byName.forEach(skewer);
         return {order: order, links: links};
     }
+    // Images related to the selected one: the rest of its saved sets, and
+    // its versions for other screen shapes. The library points them out.
+    readonly property var relatives: {
+        if (selected < 0 || selected >= pics.length)
+            return [];
+        let found = new Set();
+        for (const set of sets)
+            if (set.items.includes(selected))
+                set.items.forEach(i => found.add(i));
+        if (kind(selected) === "theme") {
+            const name = fileName(selected).replace(/\.[^.]+$/, "");
+            pics.forEach((_, i) => {
+                if (kind(i) === "theme" && origin(i) === origin(selected) && fileName(i).replace(/\.[^.]+$/, "") === name)
+                    found.add(i);
+            });
+        }
+        found.delete(selected);
+        return [...found];
+    }
     readonly property var groups: {
         if (filter === 3)
             return [];
@@ -1499,9 +1518,12 @@ ApplicationWindow {
                     property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
                     // Joined to the next cell, kebab-style: one set, or one
                     // background's versions. Above the next cell, so the
-                    // dash shows across the gap.
+                    // dash shows across the gap. Grey until one of them is
+                    // selected; then the dash and its relatives light up.
                     readonly property bool linked: typeof modelData === "number" && !!(rowItem.entry.links || {})[imageIndex]
                                                    && index < (rowItem.entry.cells || []).length - 1
+                    readonly property bool related: typeof modelData === "number" && relatives.includes(imageIndex)
+                    readonly property bool lit: imageIndex === selected || related
                     z: linked ? 1 : 0
                     Rectangle {
                         objectName: "link-" + imageIndex
@@ -1511,7 +1533,8 @@ ApplicationWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 18
                         height: 2
-                        color: highlight
+                        color: parent.lit ? highlight : line
+                        opacity: parent.lit ? 1 : .6
                     }
                     readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
                     Rectangle {
@@ -1519,7 +1542,8 @@ ApplicationWindow {
                         anchors.fill: parent
                         anchors.margins: 3
                         color: isPicked ? Qt.alpha(highlight, .18) : panel
-                        border.color: selected === imageIndex || isPicked ? highlight : "transparent"
+                        // Relatives of the selection get a fainter frame.
+                        border.color: selected === imageIndex || isPicked ? highlight : parent.related ? Qt.alpha(highlight, .45) : "transparent"
                         border.width: 2
                         Art {
                             id: thumb
