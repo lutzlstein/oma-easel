@@ -317,6 +317,30 @@ ApplicationWindow {
     // on its own at the top; what was added to it by hand or imported; then
     // what Oma Easel made, by how long ago, its orphans last in each.
     // {theme, sections: [{kind, title, items, orphans}]}
+    // Saved images in kebabs: each saved set's images side by side, then
+    // versions of one background for other screen shapes (they share its
+    // name), then the rest. links marks an image joined to the next.
+    function kebabs(items) {
+        let order = [], links = {}, used = new Set();
+        const skewer = list => {
+            const mine = list.filter(i => items.includes(i) && !used.has(i));
+            mine.forEach((i, n) => {
+                used.add(i);
+                order.push(i);
+                if (n < mine.length - 1)
+                    links[i] = true;
+            });
+        };
+        for (const set of sets)
+            skewer([...new Set(set.items)]);
+        let byName = new Map();
+        for (const i of items.filter(i => !used.has(i))) {
+            const name = fileName(i).replace(/\.[^.]+$/, "");
+            byName.set(name, (byName.get(name) || []).concat(i));
+        }
+        byName.forEach(skewer);
+        return {order: order, links: links};
+    }
     readonly property var groups: {
         if (filter === 3)
             return [];
@@ -332,8 +356,11 @@ ApplicationWindow {
             const drafts = mine.filter(i => draft(i));
             let sections = [
                 {kind: "shipped", title: "Original", items: mine.filter(i => kind(i) === "shipped"), orphans: []},
-                {kind: "saved", title: "Saved", items: mine.filter(i => kind(i) !== "shipped" && !draft(i)), orphans: []}
+                {kind: "saved", title: "Saved", items: [], orphans: []}
             ];
+            const saved = kebabs(mine.filter(i => kind(i) !== "shipped" && !draft(i)));
+            sections[1].items = saved.order;
+            sections[1].links = saved.links;
             let buckets = {};
             for (const i of drafts) {
                 const when = age(i);
@@ -397,7 +424,7 @@ ApplicationWindow {
                 }
                 let cells = [];
                 for (let n = 0; n < all.length; n += w)
-                    cells.push({cells: all.slice(n, n + w)});
+                    cells.push({cells: all.slice(n, n + w), links: sec.links || {}});
                 const tile = {
                     header: "section",
                     kind: sec.kind,
@@ -1470,6 +1497,22 @@ ApplicationWindow {
                     width: rowItem.cellWidth
                     height: 94
                     property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
+                    // Joined to the next cell, kebab-style: one set, or one
+                    // background's versions. Above the next cell, so the
+                    // dash shows across the gap.
+                    readonly property bool linked: typeof modelData === "number" && !!(rowItem.entry.links || {})[imageIndex]
+                                                   && index < (rowItem.entry.cells || []).length - 1
+                    z: linked ? 1 : 0
+                    Rectangle {
+                        objectName: "link-" + imageIndex
+                        visible: parent.linked
+                        z: 2
+                        x: parent.width - 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 2
+                        color: highlight
+                    }
                     readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
                     Rectangle {
                         visible: imageIndex >= 0
