@@ -4,6 +4,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Shapes
 import QtQuick.Dialogs as Files
 
 ApplicationWindow {
@@ -667,21 +668,76 @@ ApplicationWindow {
             color: b.down ? bg : b.primary || b.active ? highlight : b.hovered || b.visualFocus ? ink : subtle
         }
     }
-    component Tip: Btn {
-        property string tip: ""
-        implicitHeight: 28
-        ToolTip.visible: hovered && tip !== ""
-        ToolTip.text: tip
+    // A small line icon drawn on a 14 px grid, in the button's text color.
+    component Glyph: Shape {
+        id: glyph
+        property string path: ""
+        property color tint: ink
+        property bool filled: false
+        implicitWidth: 14
+        implicitHeight: 14
+        preferredRendererType: Shape.CurveRenderer
+        ShapePath {
+            strokeColor: tint
+            strokeWidth: 1.3
+            fillColor: filled ? tint : "transparent"
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
+            PathSvg {
+                path: glyph.path
+            }
+        }
+    }
+    // An icon button for the shortcut bar: the icon, then a label one space
+    // after it, or the icon alone with the label as tooltip and accessible name.
+    component Tip: Button {
+        id: tipButton
+        property string glyph: ""
+        property bool filled: false
+        property bool showLabel: true
+        property bool active: false
+        implicitHeight: 24
+        leftPadding: 6
+        rightPadding: 6
+        topPadding: 0
+        bottomPadding: 0
+        hoverEnabled: true
+        Accessible.name: text
+        ToolTip.visible: hovered && !showLabel
+        ToolTip.text: text
         ToolTip.delay: 400
+        readonly property color tint: down ? bg : active ? highlight : hovered || visualFocus ? ink : subtle
+        background: Rectangle {
+            color: tipButton.down ? ink : tipButton.hovered ? Qt.alpha(ink, .10) : "transparent"
+            border.color: tipButton.visualFocus ? ink : "transparent"
+        }
+        contentItem: Row {
+            spacing: tipLabel.font.pixelSize * .6
+            Glyph {
+                anchors.verticalCenter: parent.verticalCenter
+                path: tipButton.glyph
+                tint: tipButton.tint
+                filled: tipButton.filled
+            }
+            Txt {
+                id: tipLabel
+                visible: tipButton.showLabel
+                anchors.verticalCenter: parent.verticalCenter
+                text: tipButton.text
+                color: tipButton.tint
+                font.bold: tipButton.active
+            }
+        }
     }
     // Shortcuts that travel with an image on the stage: one bar under each
-    // display on Desktop, and under the image in Image view.
+    // display on Desktop, and under the image in Image view. Narrow bars keep
+    // the essentials and show icons only.
     component ShortcutBar: Rectangle {
         id: bar
         property int art: -1
         property int display: -1
-        readonly property bool narrow: width < 400
-        implicitHeight: 30
+        readonly property bool narrow: width < 340
+        implicitHeight: 26
         color: Qt.alpha(bg, .85)
         border.color: line
         function pick() {
@@ -691,14 +747,54 @@ ApplicationWindow {
         }
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 1
-            anchors.rightMargin: 1
+            anchors.margins: 1
             spacing: 0
             Tip {
+                visible: bar.display >= 0
+                text: "View"
+                showLabel: !bar.narrow
+                glyph: "M1 5V1h4 M9 1h4v4 M13 9v4H9 M5 13H1V9"
+                onClicked: {
+                    bar.pick();
+                    view = 1;
+                }
+            }
+            Tip {
+                visible: !bar.narrow
+                text: "Remix"
+                glyph: "M1 4h3l6 6h3 M1 10h3l6-6h3 M11 2l2 2-2 2 M11 8l2 2-2 2"
+                onClicked: {
+                    bar.pick();
+                    changeMode(1);
+                }
+            }
+            Tip {
+                visible: !bar.narrow && screens.length > 1
+                text: "Companion"
+                // A wide screen beside a tall one.
+                glyph: "M1 4h7v6H1z M10 2h3v10h-3z"
+                onClicked: {
+                    bar.pick();
+                    changeMode(2);
+                }
+            }
+            Tip {
+                text: favorites.includes(bar.art) ? "Starred" : "Star"
+                showLabel: !bar.narrow
+                active: favorites.includes(bar.art)
+                filled: favorites.includes(bar.art)
+                glyph: "M7 1l1.8 3.8 4.2.5-3.1 2.9.8 4.1L7 10.3 3.3 12.3l.8-4.1L1 5.3l4.2-.5z"
+                onClicked: favorites = toggle(favorites, bar.art)
+            }
+            Item {
+                Layout.fillWidth: true
+            }
+            Tip {
                 objectName: "image-details"
-                text: bar.narrow ? "ⓘ" : "ⓘ  Image Details"
-                tip: bar.narrow ? "Image Details" : ""
+                text: "Image Details"
+                showLabel: false
                 active: inspect && selected === bar.art
+                glyph: "M7 1a6 6 0 1 0 0.01 0z M7 6v4.5 M7 3.6v0.2"
                 onClicked: {
                     if (inspect && selected === bar.art) {
                         inspect = false;
@@ -708,42 +804,6 @@ ApplicationWindow {
                     inspect = true;
                     page = 1;
                 }
-            }
-            Item {
-                Layout.fillWidth: true
-            }
-            Tip {
-                visible: bar.display >= 0
-                text: bar.narrow ? "⤢" : "View"
-                tip: "Open in Image view"
-                onClicked: {
-                    bar.pick();
-                    view = 1;
-                }
-            }
-            Tip {
-                text: "Remix"
-                visible: !bar.narrow
-                tip: "Remix this image"
-                onClicked: {
-                    bar.pick();
-                    changeMode(1);
-                }
-            }
-            Tip {
-                text: bar.narrow ? "⧉" : "Companion"
-                visible: screens.length > 1
-                tip: "Make a companion for another display"
-                onClicked: {
-                    bar.pick();
-                    changeMode(2);
-                }
-            }
-            Tip {
-                text: favorites.includes(bar.art) ? "★" : "☆"
-                tip: favorites.includes(bar.art) ? "Remove from favorites" : "Add to favorites"
-                active: favorites.includes(bar.art)
-                onClicked: favorites = toggle(favorites, bar.art)
             }
         }
     }
@@ -999,9 +1059,9 @@ ApplicationWindow {
                         Item {
                             visible: view === 0
                             anchors.centerIn: parent
-                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56 - 38) / spanH))
+                            readonly property real factor: Math.max(.01, Math.min((canvas.width - 62) / spanW, (canvas.height - 56 - 30) / spanH))
                             width: spanW * factor
-                            height: spanH * factor + 38
+                            height: spanH * factor + 30
                             Repeater {
                                 model: screens
                                 Rectangle {
@@ -1047,7 +1107,7 @@ ApplicationWindow {
                                     }
                                     ShortcutBar {
                                         anchors.top: parent.bottom
-                                        anchors.topMargin: 6
+                                        anchors.topMargin: 3
                                         anchors.left: parent.left
                                         anchors.right: parent.right
                                         art: staged[index]
@@ -1061,7 +1121,7 @@ ApplicationWindow {
                             visible: view === 1
                             anchors.fill: parent
                             anchors.margins: 12
-                            anchors.bottomMargin: 12 + 38
+                            anchors.bottomMargin: 12 + 30
                             art: selected
                             fillMode: Image.PreserveAspectFit
                         }
@@ -1069,8 +1129,8 @@ ApplicationWindow {
                             visible: view === 1
                             // Under the picture itself, as wide as it's drawn.
                             x: single.x + (single.width - single.paintedWidth) / 2
-                            y: single.y + (single.height + single.paintedHeight) / 2 + 6
-                            width: Math.max(220, single.paintedWidth)
+                            y: single.y + (single.height + single.paintedHeight) / 2 + 3
+                            width: Math.max(160, single.paintedWidth)
                             art: selected
                         }
                         Item {
