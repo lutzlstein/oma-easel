@@ -168,7 +168,10 @@ QVariantMap DesktopBridge::collect() const {
     }
 
     // Backgrounds Oma Easel added to a theme keep their record beside the
-    // master; versions for other screen shapes share its name.
+    // master; versions for other screen shapes share its name. The record
+    // names the library candidate it came from: candidates never chosen
+    // this way are orphans, suggested for deletion.
+    QStringList chosen;
     for (const QString &theme : QDir(m_paths.data).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QDir masters(m_paths.data + "/" + theme);
         for (const QString &name : masters.entryList({"*.json"}, QDir::Files)) {
@@ -180,6 +183,9 @@ QVariantMap DesktopBridge::collect() const {
             if (exported.isEmpty())
                 continue;
             made(exported, record);
+            const QString candidate = record.value("candidate").toString();
+            if (!candidate.isEmpty() && QFileInfo(candidate).isFile())
+                chosen << QUrl::fromLocalFile(canonical(candidate)).toString();
             const QDir exports = QFileInfo(exported).absoluteDir();
             const QString base = QFileInfo(name).completeBaseName();
             for (const QString &shape : exports.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
@@ -225,6 +231,7 @@ QVariantMap DesktopBridge::collect() const {
             {"kinds", kinds},
             {"scenes", scenes},
             {"makers", makers},
+            {"chosen", chosen},
             {"names", names},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},

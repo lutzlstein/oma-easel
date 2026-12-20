@@ -1396,6 +1396,24 @@ private slots:
         window->setProperty("filter", 0);
         // Even from the Image view: dragging brings the displays back.
         window->setProperty("view", 1);
+        // On All the generation sits under its theme, among the orphans:
+        // generated, and never saved to a theme in a set.
+        QVariant orphan;
+        QVERIFY(QMetaObject::invokeMethod(window, "orphaned", Q_RETURN_ARG(QVariant, orphan), Q_ARG(QVariant, 1)));
+        QVERIFY(orphan.toBool());
+        QCOMPARE(window->property("orphans").toList(), (QVariantList{1}));
+        // Ctrl+click picks one, Shift+click the run up to it; Trash then acts
+        // on the picks, and only the generation can go.
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 0), Q_ARG(QVariant, int(Qt::ControlModifier))));
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 1), Q_ARG(QVariant, int(Qt::ShiftModifier))));
+        QCOMPARE(window->property("picked").toList(), (QVariantList{0, 1}));
+        QCOMPARE(window->property("trashTargets").toList(), (QVariantList{0, 1}));
+        QVERIFY(window->property("canTrashTargets").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 1), Q_ARG(QVariant, int(Qt::ControlModifier))));
+        QCOMPARE(window->property("picked").toList(), (QVariantList{0}));
+        QVERIFY(!window->property("canTrashTargets").toBool());
+        window->setProperty("picked", QVariantList{});
+        QVERIFY(QMetaObject::invokeMethod(window, "reveal", Q_ARG(QVariant, 1)));
         QQuickItem *thumb = nullptr;
         QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-1")) && thumb->width() > 0);
         auto *display = findItem(quick->contentItem(), "display-0");
@@ -1408,6 +1426,10 @@ private slots:
             QTest::mouseMove(quick, from + (to - from) * step / 20, 10);
         QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, to, 10);
         QTRY_COMPARE(window->property("staged").toList().value(0).toInt(), 1);
+        // Staged, it is in play and leaves the orphans' row.
+        QTRY_COMPARE(window->property("orphans").toList(), QVariantList{});
+        QVERIFY(QMetaObject::invokeMethod(window, "reveal", Q_ARG(QVariant, 1)));
+        QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-1")) && thumb->width() > 0);
         // The thumbnail itself stays in its cell.
         QCOMPARE(thumb->x(), 4.0);
 
