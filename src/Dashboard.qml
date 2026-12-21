@@ -108,7 +108,8 @@ ApplicationWindow {
         return items.includes(-1) ? null : {
             name: record.name,
             theme: record.theme,
-            items: items
+            items: items,
+            main: record.main ? pics.indexOf(record.main) : -1
         };
     }
     // A renamed file's new URL, by index; indices never change.
@@ -642,6 +643,176 @@ ApplicationWindow {
             target = (target + 1) % screens.length;
         page = 1;
     }
+    // Companion set, Output's last entry: the first batch holds candidates
+    // for the main image, on the target screen. Once one is chosen as the
+    // main, every screen of another shape gets a prompt of its own, and its
+    // companion is painted to match the main. The finished set saves itself.
+    // companionFlow: null, or {stage: "main" | "prompts" | "making", screen,
+    // scene, main (an art index), slots: [{screen, scene}], paths: [{path,
+    // monitors}]}.
+    property bool companionOutput: false
+    property var companionFlow: null
+    function sameShape(a, b) {
+        return Math.abs(Math.log((screens[a].w / screens[a].h) / (screens[b].w / screens[b].h))) < 0.05;
+    }
+    // The screen a companion set's main goes on by default: the largest,
+    // since its image becomes the theme's background.
+    readonly property int largestScreen: screens.reduce((best, m, i) => m.w * m.h > screens[best].w * screens[best].h ? i : best, 0)
+    // One screen for each shape other than the main's, for its companion.
+    function companionSlots(main) {
+        let slots = [];
+        screens.forEach((_, i) => {
+            if (!sameShape(i, main) && !slots.some(s => sameShape(s, i)))
+                slots.push(i);
+        });
+        return slots;
+    }
+    // Every screen of a slot's shape, as "DP-2, HDMI-1".
+    function slotScreens(slot) {
+        return screens.filter((_, i) => sameShape(i, slot)).map(m => m.name).join(", ");
+    }
+    function chooseOutput(i) {
+        if (i < screens.length) {
+            companionOutput = false;
+            companionFlow = null;
+            target = i;
+            return;
+        }
+        if (!companionOutput)
+            target = largestScreen;
+        companionOutput = true;
+        companionFlow = {stage: "main", screen: target, scene: "", main: -1, slots: [], paths: []};
+    }
+    // The selected image becomes the main; each other shape gets a prompt,
+    // starting from the main's own scene so the set matches.
+    function useAsMain(art) {
+        if (art < 0 || art >= pics.length)
+            return;
+        const known = scenes[pics[art]] || (making ? studio.sceneOf(localPath(pics[art])) : "");
+        const base = known || (companionFlow && companionFlow.scene) || "";
+        companionFlow = {
+            stage: "prompts",
+            screen: target,
+            scene: base,
+            main: art,
+            slots: companionSlots(target).map(i => ({screen: i, scene: base})),
+            paths: []
+        };
+    }
+    function companionBack() {
+        companionFlow = Object.assign({}, companionFlow, {stage: "main"});
+    }
+    function generateCompanions() {
+        const flow = companionFlow;
+        if (!flow.slots.length) {
+            notify("Every screen has the main's shape; there is nothing to make a companion for");
+            return;
+        }
+        if (!making) {
+            // Samples: any other image stands in for each companion.
+            const pool = pics.map((_, i) => i).filter(i => i !== flow.main && origin(i) === themeName);
+            finishCompanionSet(flow.slots.map((s, n) => pool[(serial + n) % Math.max(1, pool.length)] ?? flow.main));
+            serial += flow.slots.length;
+            return;
+        }
+        studio.generateCompanions(localPath(pics[flow.main]), flow.slots.map(s => ({
+            monitor: screens[s.screen].name,
+            scene: s.scene
+        })));
+        const made = studio.candidates.map(c => ({path: c.path, monitors: c.monitors}));
+        if (!studio.busy || !made.length)
+            return;
+        companionFlow = Object.assign({}, flow, {stage: "making", paths: made});
+        keepLibrary = false;
+        view = 3;
+        expanded = false;
+        page = 0;
+    }
+    // Watches the companions' batch; once each is made, the set is staged
+    // and saved. A failure goes back to the prompts to try again.
+    function checkCompanions() {
+        const flow = companionFlow;
+        if (!flow || flow.stage !== "making")
+            return;
+        const list = studio.candidates;
+        let failed = "";
+        for (const p of flow.paths) {
+            const c = list.find(c => c.path === p.path);
+            const state = c ? c.state : studio.history.some(b => b.candidates.some(h => h.path === p.path)) ? "ready" : "pending";
+            if (state === "pending")
+                return;
+            if (state === "failed")
+                failed = (c && c.error) || "a companion failed";
+        }
+        if (failed) {
+            companionFlow = Object.assign({}, flow, {stage: "prompts", paths: []});
+            notify("Companion not made · " + failed + " · Generate companions to try again");
+            return;
+        }
+        const paths = flow.paths.map(p => p.path);
+        const arts = include(paths, studio.themeSlug, paths.map(() => "generated"));
+        finishCompanionSet(flow.slots.map(s => {
+            const k = flow.paths.findIndex(p => p.monitors.split(", ").includes(screens[s.screen].name));
+            return k >= 0 ? arts[k] : arts[flow.slots.indexOf(s)];
+        }));
+    }
+    // The main on its screens, each companion on its shape's, saved as a set.
+    function finishCompanionSet(companions) {
+        const flow = companionFlow;
+        let items = staged.slice();
+        screens.forEach((_, i) => {
+            if (sameShape(i, flow.screen))
+                items[i] = flow.main;
+            const n = flow.slots.findIndex(s => sameShape(s.screen, i));
+            if (n >= 0 && companions[n] !== undefined && companions[n] >= 0)
+                items[i] = companions[n];
+        });
+        staged = items;
+        companionFlow = null;
+        companionOutput = false;
+        saveStaged(companionSetName(flow.scene), screens[flow.screen].name);
+        choose(flow.main);
+        view = 0;
+    }
+    // "Misty harbor at dawn set", or "Companion set 2" without a scene;
+    // never the name of one of the theme's sets already.
+    function companionSetName(text) {
+        const words = sentence(text || "").split(/\s+/).slice(0, 6).join(" ").replace(/[.,;:]+$/, "");
+        const base = words ? words + " set" : "Companion set";
+        const taken = name => sets.some(s => s.theme === themeName && s.name === name);
+        let name = base, n = 2;
+        while (taken(name))
+            name = base + " " + n++;
+        return name;
+    }
+    // Saves what is staged as a set named `name`; `main`, a display's name,
+    // marks the set's main image. Returns the set, or null.
+    function saveStaged(name, main) {
+        if (!live) {
+            const set = {name: name, theme: themeName, items: staged.slice(), main: main ? staged[screens.findIndex(m => m.name === main)] : -1};
+            sets = sets.filter(s => s.name !== name || s.theme !== themeName).concat([set]);
+            notify("Saved " + name + " · sample only");
+            return set;
+        }
+        const result = desktop.saveSet(themeName, name, assignments(staged), main || "");
+        if (!result.ok) {
+            notify(result.message);
+            return null;
+        }
+        // What went into the set is chosen, no longer an orphan.
+        let c = Object.assign({}, chosen);
+        staged.forEach(i => c[pics[i]] = true);
+        chosen = c;
+        const fresh = result.files.filter(f => !pics.includes(f));
+        addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
+        added = added.concat(fresh);
+        const set = toSet(result.set);
+        sets = sets.filter(s => s.name !== name || s.theme !== themeName).concat(set ? [set] : []);
+        if (set)
+            staged = set.items.slice();
+        notify(result.message);
+        return set;
+    }
     SpinnerClock {
         id: generationClock
         host: win
@@ -734,6 +905,16 @@ ApplicationWindow {
             view = 0;
     }
     function generate() {
+        if (companionOutput && companionFlow && companionFlow.stage === "prompts") {
+            generateCompanions();
+            return;
+        }
+        if (companionOutput && companionFlow && companionFlow.stage === "making") {
+            notify("The companions are still being made");
+            return;
+        }
+        if (companionOutput)
+            companionFlow = {stage: "main", screen: target, scene: scene.text.trim(), main: -1, slots: [], paths: []};
         if (making) {
             const intent = mode === 1 ? "remix" : mode === 2 ? ["recompose", "extend", "view", "complement"][relationship] : "";
             if (!scene.text.trim() && mode === 0) {
@@ -1842,8 +2023,15 @@ ApplicationWindow {
                     font.pixelSize: 27
                     visible: win.width > 550
                 }
+                Txt {
+                    text: "Theme"
+                    color: subtle
+                    Layout.leftMargin: 6
+                    visible: win.width > 640
+                }
                 Pick {
                     id: themePick
+                    Accessible.name: "Theme"
                     model: themes.map(t => t.replace(/-/g, " "))
                     currentIndex: themeIndex
                     Layout.preferredWidth: 205
@@ -2125,15 +2313,132 @@ ApplicationWindow {
                                 text: "Output"
                             }
                             Pick {
+                                objectName: "output-pick"
                                 Layout.fillWidth: true
-                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
-                                currentIndex: target
-                                onActivated: i => target = i
+                                // The last entry makes a companion set across the screens.
+                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h)).concat(screens.length > 1 ? ["Companion set · " + screens.length + " screens"] : [])
+                                currentIndex: companionOutput ? screens.length : target
+                                onActivated: i => chooseOutput(i)
+                            }
+                            // Companion set: where the main goes, then the main
+                            // itself, then a prompt for each other screen.
+                            ColumnLayout {
+                                id: companionPanel
+                                objectName: "companion-panel"
+                                visible: companionOutput && !!companionFlow
+                                readonly property string stage: companionFlow ? companionFlow.stage : ""
+                                Layout.fillWidth: true
+                                spacing: 8
+                                RowLayout {
+                                    visible: companionPanel.stage === "main"
+                                    Layout.fillWidth: true
+                                    Txt {
+                                        text: "Main on"
+                                        color: subtle
+                                    }
+                                    Pick {
+                                        objectName: "companion-main-screen"
+                                        Layout.fillWidth: true
+                                        model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
+                                        currentIndex: target
+                                        onActivated: i => {
+                                            target = i;
+                                            companionFlow = Object.assign({}, companionFlow, {screen: i});
+                                        }
+                                    }
+                                }
+                                Txt {
+                                    visible: companionPanel.stage === "main"
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    text: "1 · Generate options for the main, or pick any image. 2 · Use it as the main. 3 · Describe the companion for " + companionSlots(target).map(slotScreens).join(" and ") + ". They're saved together as a set."
+                                }
+                                RowLayout {
+                                    visible: companionPanel.stage === "main"
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Art {
+                                        Layout.preferredWidth: 64
+                                        Layout.preferredHeight: 40
+                                        art: selected
+                                    }
+                                    Btn {
+                                        objectName: "use-as-main"
+                                        Layout.fillWidth: true
+                                        text: "Use selected as main"
+                                        onClicked: useAsMain(selected)
+                                    }
+                                }
+                                RowLayout {
+                                    visible: companionPanel.stage === "prompts" || companionPanel.stage === "making"
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Art {
+                                        Layout.preferredWidth: 64
+                                        Layout.preferredHeight: 40
+                                        art: companionFlow && companionFlow.main >= 0 ? companionFlow.main : selected
+                                    }
+                                    Txt {
+                                        Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
+                                        elide: Text.ElideRight
+                                        text: companionFlow && companionFlow.main >= 0 ? "Main · " + screens[companionFlow.screen].name + " · " + label(companionFlow.main) : ""
+                                    }
+                                    Btn {
+                                        visible: companionPanel.stage === "prompts"
+                                        text: "Change"
+                                        onClicked: companionBack()
+                                    }
+                                }
+                                Repeater {
+                                    model: companionPanel.stage === "prompts" || companionPanel.stage === "making" ? companionFlow.slots : []
+                                    ColumnLayout {
+                                        required property var modelData
+                                        required property int index
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Txt {
+                                            text: "Companion · " + slotScreens(modelData.screen) + "   " + Math.round(screens[modelData.screen].w) + " × " + Math.round(screens[modelData.screen].h)
+                                            color: subtle
+                                        }
+                                        TextArea {
+                                            id: slotScene
+                                            objectName: "companion-scene-" + index
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 70
+                                            readOnly: companionPanel.stage !== "prompts"
+                                            color: ink
+                                            placeholderTextColor: subtle
+                                            wrapMode: TextEdit.Wrap
+                                            padding: 8
+                                            placeholderText: "Describe this screen's companion…"
+                                            text: modelData.scene
+                                            // The slot keeps what is typed; the list isn't
+                                            // replaced, so the field isn't reset.
+                                            onTextChanged: if (companionFlow && companionFlow.slots[index]) companionFlow.slots[index].scene = text
+                                            background: Rectangle {
+                                                color: panel
+                                                border.color: slotScene.activeFocus ? highlight : line
+                                            }
+                                        }
+                                    }
+                                }
+                                Txt {
+                                    visible: companionPanel.stage === "making"
+                                    text: "Making the companions · the set saves itself when they're done"
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                }
                             }
                             RowLayout {
+                                visible: !(companionOutput && companionFlow && companionFlow.stage !== "main")
                                 Layout.fillWidth: true
                                 Section {
-                                    text: "Images"
+                                    text: companionOutput ? "Main options" : "Images"
                                 }
                                 Repeater {
                                     model: 4
@@ -2189,7 +2494,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 38
                         primary: true
-                        text: (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
+                        text: companionOutput && companionFlow && companionFlow.stage !== "main" ? "Generate companions · " + companionFlow.slots.length + "    Ctrl ↵" : (companionOutput ? "Generate main" : mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
                         onClicked: generate()
                     }
                     Txt {
@@ -3145,24 +3450,9 @@ ApplicationWindow {
                 ]);
                 return;
             }
-            const result = desktop.saveSet(themeName, setName.text, assignments(staged));
-            if (!result.ok) {
+            const set = saveStaged(setName.text, "");
+            if (!set)
                 applyAfterSave = false;
-                notify(result.message);
-                return;
-            }
-            // What went into the set is chosen, no longer an orphan.
-            let c = Object.assign({}, chosen);
-            staged.forEach(i => c[pics[i]] = true);
-            chosen = c;
-            const fresh = result.files.filter(f => !pics.includes(f));
-            addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
-            added = added.concat(fresh);
-            const set = toSet(result.set);
-            sets = sets.filter(s => s.name !== setName.text || s.theme !== themeName).concat(set ? [set] : []);
-            if (set)
-                staged = set.items.slice();
-            notify(result.message);
             if (applyAfterSave) {
                 applyAfterSave = false;
                 if (set)
@@ -3384,9 +3674,11 @@ ApplicationWindow {
         target: making ? studio : null
         function onCandidatesChanged() {
             refreshCells();
+            checkCompanions();
         }
         function onHistoryChanged() {
             refreshHistory();
+            checkCompanions();
         }
         function onMessageChanged() {
             if (studio.message)

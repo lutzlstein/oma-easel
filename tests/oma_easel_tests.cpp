@@ -7,6 +7,7 @@
 #include <QTemporaryDir>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJSValue>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -199,6 +200,12 @@ private slots:
         const QString companion = PromptBuilder::build("harbor", {}, 1, portrait, "ignored", true);
         QVERIFY(companion.contains("Paint the same scene again for a tall portrait screen"));
         QVERIFY(!companion.contains("ignored"));
+        // A companion in a set paints its own scene to match the main.
+        const QString matched = PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait);
+        QVERIFY(matched.contains("main wallpaper of a matching set"));
+        QVERIFY(matched.contains("companion for a tall portrait screen"));
+        QVERIFY(matched.contains("Scene: a lighthouse"));
+        QVERIFY(matched.contains("(1440x2560)"));
     }
 
     void generatesForEachShapeAndKeepsVersions()
@@ -1740,6 +1747,120 @@ private slots:
         QTRY_COMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
         QTest::qWait(50);
         QCOMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
+    }
+
+    // Output's Companion set: candidates for the main, the main chosen, a
+    // prompt for the other screen, and the set saves itself.
+    void dashboardMakesACompanionSet()
+    {
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("ImageMagick is not installed.");
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        image.fill(Qt::green);
+        QVERIFY(image.save(dir.filePath("fixture.png")));
+        const QString codex = dir.filePath("fake-codex");
+        write(codex, "#!/bin/sh\n"
+                     "while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=\"$2\"; shift; done\n"
+                     "dest='" + paths.codexImages.toUtf8() + "'/run-$$/image.png\n"
+                     "mkdir -p \"$(dirname \"$dest\")\" && cp '" + dir.filePath("fixture.png").toUtf8() + "' \"$dest\"\n"
+                     "echo \"$dest\" > \"$out\"\n");
+        QVERIFY(QFile::setPermissions(codex, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const QList<Monitor> monitors{{"DP-2", 50, 90}, {"DP-3", 120, 50}};
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "codex";
+        options.codex = codex;
+        options.monitors = monitors;
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = monitors;
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        QVERIFY(quick);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+
+        // Output lists the screens, then Companion set; choosing it puts the
+        // main on the largest screen.
+        QQuickItem *output = findItem(quick->contentItem(), "output-pick");
+        QVERIFY(output);
+        QCOMPARE(output->property("count").toInt(), 3);
+        QVERIFY(QMetaObject::invokeMethod(window, "chooseOutput", Q_ARG(QVariant, 2)));
+        QVERIFY(window->property("companionOutput").toBool());
+        const QVariantList screens = window->property("screens").value<QJSValue>().toVariant().toList();
+        const int wide = window->property("target").toInt();
+        QCOMPARE(screens.at(wide).toMap().value("name").toString(), QString("DP-3"));
+        QCOMPARE(output->property("currentIndex").toInt(), 2);
+
+        // The first generation makes the main's candidates.
+        window->findChild<QObject *>("sceneField")->setProperty("text", "green hills");
+        window->setProperty("count", 2);
+        QVERIFY(QMetaObject::invokeMethod(window, "generate"));
+        QCOMPARE(studio.candidates().size(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!studio.busy(), 10000);
+        QTRY_COMPARE(window->property("results").toList().size(), 2);
+        const int main = window->property("results").toList().at(1).toInt();
+
+        // Chosen, the main leaves a prompt for the tall screen, from its scene.
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QVariantMap flow = window->property("companionFlow").toMap();
+        QCOMPARE(flow.value("stage").toString(), QString("prompts"));
+        const QVariantList companionSlots = flow.value("slots").toList();
+        QCOMPARE(companionSlots.size(), 1);
+        QCOMPARE(screens.at(companionSlots.at(0).toMap().value("screen").toInt()).toMap().value("name").toString(),
+                 QString("DP-2"));
+        QCOMPARE(companionSlots.at(0).toMap().value("scene").toString(), QString("green hills"));
+        QQuickItem *slotScene = nullptr;
+        QTRY_VERIFY((slotScene = findItem(quick->contentItem(), "companion-scene-0")) && slotScene->isVisible());
+        slotScene->setProperty("text", "a lighthouse on green hills");
+
+        // Then one companion is made, painted to match the main...
+        QVERIFY(QMetaObject::invokeMethod(window, "generate"));
+        QCOMPARE(studio.candidates().size(), 1);
+        const QString companionBatch = QFileInfo(studio.candidates().at(0).toMap().value("path").toString()).absolutePath();
+        const QString prompt = Library::readBatch(companionBatch).value("prompt").toString();
+        QVERIFY(prompt.contains("main wallpaper of a matching set"));
+        QVERIFY(prompt.contains("Scene: a lighthouse on green hills"));
+        QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
+
+        // ...and the set is staged and saved, the main recorded as such.
+        QTRY_VERIFY_WITH_TIMEOUT(window->property("companionFlow").isNull()
+                                     || !window->property("companionFlow").isValid(), 10000);
+        QVERIFY(!window->property("companionOutput").toBool());
+        const QVariantList sets = desktop.collect().value("sets").toList();
+        QCOMPARE(sets.size(), 1);
+        const QVariantMap set = sets.at(0).toMap();
+        QCOMPARE(set.value("name").toString(), QString("Green hills set"));
+        QCOMPARE(set.value("main").toString(), set.value("displays").toMap().value("DP-3").toString());
+        QVERIFY(set.value("displays").toMap().value("DP-2").toString().contains("/9x16/"));
+        const QVariantList saved = window->property("sets").toList();
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.at(0).toMap().value("items").toList(), window->property("staged").toList());
+        qunsetenv("XDG_DATA_HOME");
     }
 
     void dashboardAppliesEachDisplaysImage()

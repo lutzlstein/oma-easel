@@ -15,5 +15,9 @@ namespace PromptBuilder {
 // screen: keep the scene and compose it again for this target's shape.
 QString build(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
               const Target &target, const QString &change = {}, bool recompose = false);
+// A companion in a set: the single reference is the set's main wallpaper,
+// and `scene` is what this screen shows, painted to match it.
+QString buildCompanion(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
+                       const Target &target);
 QString aspectLabel(const Target &target);
 }

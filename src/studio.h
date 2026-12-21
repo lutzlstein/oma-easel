@@ -157,6 +157,11 @@ public:
     // separated by " · "; empty
     // when there is nothing to make.
     Q_INVOKABLE QString companionPlan(const QString &path) const;
+    // A companion set's other images: one for each of `companions`, {monitor, scene},
+    // painted to match `main`, the set's main image. Each slot's scene is
+    // what that screen shows; empty, it is the main's own scene. They come
+    // as one batch, one candidate per slot, whatever the count is.
+    Q_INVOKABLE void generateCompanions(const QString &main, const QVariantList &companions);
     // Saves a candidate made for another shape as `background`'s version.
     Q_INVOKABLE void keepVariant(int index, const QString &background);
     Q_INVOKABLE void toggleDisplay(const QString &key);
@@ -223,10 +228,11 @@ private:
     void setMessage(const QString &message);
     void reloadBackgrounds();
     QString buildPrompt(const Target &target, bool recompose = false) const;
+    // `prompts`, by shape key, replace the prompts built from the scene.
     QJsonObject batchInfo(const QString &backend, const QList<Target> &shapes = {}, int count = 0,
-                          bool recompose = false) const;
+                          bool recompose = false, const QHash<QString, QString> &prompts = {}) const;
     void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
-                    const QString &parent = {});
+                    const QString &parent = {}, const QHash<QString, QString> &prompts = {});
     void startCompanion(const QString &source, const QList<Target> &shapes, const QString &scene);
     QList<Target> companionShapes(const QString &path) const;
     QList<Target> enabledShapes() const;
