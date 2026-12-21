@@ -24,6 +24,7 @@
 #include "promptbuilder.h"
 #include "rendererplugin.h"
 #include "screens.h"
+#include "thumbnails.h"
 #include "studio.h"
 #include "themelibrary.h"
 
@@ -1318,6 +1319,9 @@ private slots:
         DesktopBridge desktop(paths, bridge);
         const QVariantMap data = desktop.collect();
         QCOMPARE(data.value("kinds").toStringList(), QStringList({"shipped", "generated"}));
+        // Each launch notes when it started, for the next one's "Last session".
+        QVERIFY(data.value("previousLaunch").toString().isEmpty());
+        QVERIFY(!desktop.collect().value("previousLaunch").toString().isEmpty());
         // The generation is credited to Oma Easel; the theme's own isn't.
         const QVariantMap makers = data.value("makers").toMap();
         QCOMPARE(makers.size(), 1);
@@ -1396,6 +1400,33 @@ private slots:
         window->setProperty("filter", 0);
         // Even from the Image view: dragging brings the displays back.
         window->setProperty("view", 1);
+        // On All the generation sits under its theme, among the orphans:
+        // generated, and never saved to a theme in a set.
+        QVariant orphan;
+        QVERIFY(QMetaObject::invokeMethod(window, "orphaned", Q_RETURN_ARG(QVariant, orphan), Q_ARG(QVariant, 1)));
+        QVERIFY(orphan.toBool());
+        QCOMPARE(window->property("orphans").toList(), (QVariantList{1}));
+        // Oma Easel's images are grouped by how long ago they were made;
+        // this one is from before this launch, with no session before it.
+        QVariant made;
+        QVERIFY(QMetaObject::invokeMethod(window, "age", Q_RETURN_ARG(QVariant, made), Q_ARG(QVariant, 1)));
+        QCOMPARE(made.toMap().value("label").toString(), QString("Today"));
+        const QVariantList sections = window->property("groups").toList().value(0).toMap().value("sections").toList();
+        QCOMPARE(sections.size(), 2);
+        QCOMPARE(sections.at(0).toMap().value("title").toString(), QString("Original"));
+        QCOMPARE(sections.at(1).toMap().value("orphans").toList(), (QVariantList{1}));
+        // Ctrl+click picks one, Shift+click the run up to it; Trash then acts
+        // on the picks, and only the generation can go.
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 0), Q_ARG(QVariant, int(Qt::ControlModifier))));
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 1), Q_ARG(QVariant, int(Qt::ShiftModifier))));
+        QCOMPARE(window->property("picked").toList(), (QVariantList{0, 1}));
+        QCOMPARE(window->property("trashTargets").toList(), (QVariantList{0, 1}));
+        QVERIFY(window->property("canTrashTargets").toBool());
+        QVERIFY(QMetaObject::invokeMethod(window, "pick", Q_ARG(QVariant, 1), Q_ARG(QVariant, int(Qt::ControlModifier))));
+        QCOMPARE(window->property("picked").toList(), (QVariantList{0}));
+        QVERIFY(!window->property("canTrashTargets").toBool());
+        window->setProperty("picked", QVariantList{});
+        QVERIFY(QMetaObject::invokeMethod(window, "reveal", Q_ARG(QVariant, 1)));
         QQuickItem *thumb = nullptr;
         QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-1")) && thumb->width() > 0);
         auto *display = findItem(quick->contentItem(), "display-0");
@@ -1408,6 +1439,10 @@ private slots:
             QTest::mouseMove(quick, from + (to - from) * step / 20, 10);
         QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, to, 10);
         QTRY_COMPARE(window->property("staged").toList().value(0).toInt(), 1);
+        // Staged, it is in play and leaves the orphans' row.
+        QTRY_COMPARE(window->property("orphans").toList(), QVariantList{});
+        QVERIFY(QMetaObject::invokeMethod(window, "reveal", Q_ARG(QVariant, 1)));
+        QTRY_VERIFY((thumb = findItem(quick->contentItem(), "thumb-1")) && thumb->width() > 0);
         // The thumbnail itself stays in its cell.
         QCOMPARE(thumb->x(), 4.0);
 
@@ -1481,6 +1516,169 @@ private slots:
         QCOMPARE(window->property("refs").toList().size(), refsBefore + 1);
     }
 
+    void thumbnailsAreCachedSmall()
+    {
+        QTemporaryDir dir;
+        QImage big(3440, 1440, QImage::Format_RGB32), small(200, 100, QImage::Format_RGB32);
+        big.fill(Qt::darkCyan);
+        small.fill(Qt::red);
+        QVERIFY(big.save(dir.filePath("big.png")));
+        QVERIFY(small.save(dir.filePath("small.png")));
+        const QString folder = dir.filePath("thumbs");
+        // A big image gets a small copy, made once.
+        const QString copy = Thumbnails::cached(folder, dir.filePath("big.png"), 400);
+        QVERIFY(copy.startsWith(folder));
+        QCOMPARE(QImage(copy).size(), QSize(400, 167));
+        QCOMPARE(Thumbnails::cached(folder, dir.filePath("big.png"), 400), copy);
+        // A small one is used as it is; a missing one has none.
+        QCOMPARE(Thumbnails::cached(folder, dir.filePath("small.png"), 400), dir.filePath("small.png"));
+        QVERIFY(Thumbnails::cached(folder, dir.filePath("gone.png"), 400).isEmpty());
+        QCOMPARE(Thumbnails::bucketFor(QSize(360, 0)), 400);
+        QCOMPARE(Thumbnails::bucketFor(QSize(1500, 0)), 1600);
+
+        // Copies unused for 30 days go; recent ones stay.
+        {
+            QFile old(copy);
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTime().addDays(-40), QFileDevice::FileModificationTime));
+        }
+        QCOMPARE(Thumbnails::prune(folder), 1);
+        QVERIFY(!QFileInfo::exists(copy));
+        const QString again = Thumbnails::cached(folder, dir.filePath("big.png"), 400);
+        QCOMPARE(Thumbnails::prune(folder), 0);
+        // Past the size cap, the least recently used go first.
+        QCOMPARE(Thumbnails::prune(folder, 30, 1), 1);
+        QVERIFY(!QFileInfo::exists(again));
+
+        // A video's copy is one of its frames.
+        const QString ffmpeg = QStandardPaths::findExecutable("ffmpeg");
+        if (!ffmpeg.isEmpty()) {
+            QProcess make;
+            make.start(ffmpeg, {"-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=1280x720:d=2", "-pix_fmt", "yuv420p", dir.filePath("motion.mp4")});
+            QVERIFY(make.waitForFinished(30000) && make.exitCode() == 0);
+            QVERIFY(Thumbnails::isVideo(dir.filePath("motion.mp4")));
+            const QString frame = Thumbnails::cached(folder, dir.filePath("motion.mp4"), 400);
+            QVERIFY(frame.startsWith(folder));
+            QCOMPARE(QImage(frame).size(), QSize(400, 225));
+        }
+    }
+
+    void setsAndTheirBackgroundsAreDeleted()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QDir().mkpath(paths.userBackgrounds + "/nord");
+        const QString shipped = paths.stockThemes + "/nord/backgrounds/1-lake.png";
+        const QString added = paths.userBackgrounds + "/nord/2-dune.png";
+        QVERIFY(image.save(shipped));
+        QVERIFY(image.save(added));
+        const QString url = QUrl::fromLocalFile(QFileInfo(added).canonicalFilePath()).toString();
+        auto saveSets = [&] {
+            QJsonArray records;
+            for (const QString &name : {"Dune", "Other"})
+                records.append(QJsonObject{{"name", name}, {"theme", "nord"}, {"background", url},
+                                           {"displays", QJsonObject{{"DP-3", url}}}});
+            write(paths.data + "/sets.json", QJsonDocument(records).toJson());
+        };
+        auto setNames = [&] {
+            QFile store(paths.data + "/sets.json");
+            store.open(QIODevice::ReadOnly);
+            QStringList names;
+            for (const QJsonValue &v : QJsonDocument::fromJson(store.readAll()).array())
+                names << v.toObject().value("name").toString();
+            return names;
+        };
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        saveSets();
+
+        // Forgetting a set leaves its images.
+        QVariantMap result = desktop.deleteSet("nord", "Dune", false);
+        QVERIFY(result.value("ok").toBool());
+        QCOMPARE(setNames(), QStringList{"Other"});
+        QVERIFY(QFileInfo::exists(added));
+        // With its images, they go too, and so does every set showing them.
+        saveSets();
+        result = desktop.deleteSet("nord", "Dune", true);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{});
+        QCOMPARE(result.value("sets").toList().size(), 2);
+        // A background shipped with the theme is never deleted.
+        QVERIFY(!desktop.deleteBackground(QUrl::fromLocalFile(shipped).toString()).value("ok").toBool());
+        QVERIFY(QFileInfo::exists(shipped));
+        // Deleting a background drops the sets that show it.
+        QVERIFY(image.save(added));
+        saveSets();
+        result = desktop.deleteBackground(url);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{});
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    void dashboardDropsImagesWhoseFilesWentAway()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QImage wide(120, 50, QImage::Format_RGB32);
+        wide.fill(Qt::blue);
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        QVERIFY(wide.save(paths.stockThemes + "/nord/backgrounds/2-dune.png"));
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        QVariantMap data = desktop.collect();
+        data.insert("sets", QVariantList{QVariantMap{{"name", "Dune"}, {"theme", "nord"},
+                                                     {"background", data.value("images").toList().value(1)}}});
+        // Its theme is deleted while the app is open.
+        QVERIFY(QFile::remove(paths.stockThemes + "/nord/backgrounds/2-dune.png"));
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+        window->setProperty("filter", 0);
+        // It leaves the library, and its set leaves Sets.
+        QTRY_COMPARE(window->property("missing").toList(), QVariantList{1});
+        QCOMPARE(window->property("library").toList(), QVariantList{0});
+        window->setProperty("filter", 3);
+        QCOMPARE(window->property("galleryRows").toList().size(), 0);
+
+        // Dragging the line above the library makes it taller.
+        window->setProperty("filter", 0);
+        QQuickItem *gallery = findItem(quick->contentItem(), "gallery");
+        QQuickItem *splitter = findItem(quick->contentItem(), "library-splitter");
+        QVERIFY(gallery && splitter);
+        const qreal before = gallery->height();
+        const QPoint grab = splitter->mapToScene(QPointF(splitter->width() / 2, 0)).toPoint();
+        QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, grab);
+        for (int step = 1; step <= 10; ++step)
+            QTest::mouseMove(quick, grab - QPoint(0, 20 * step), 10);
+        QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, grab - QPoint(0, 200), 10);
+        QTRY_VERIFY(gallery->height() > before + 150);
+    }
+
     void dashboardDoubleClickedSetStagesWholeSet()
     {
         QTemporaryDir dir;
@@ -1535,6 +1733,9 @@ private slots:
         const QPoint at = thumb->mapToScene(QPointF(thumb->width() / 2, thumb->height() / 2)).toPoint();
         // Double-clicking stages the whole set, not its first image on the
         // selected display.
+        // Selecting one image of the set points out the other.
+        window->setProperty("selected", 0);
+        QCOMPARE(window->property("relatives").toList(), QVariantList{1});
         QTest::mouseDClick(quick, Qt::LeftButton, Qt::NoModifier, at);
         QTRY_COMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
         QTest::qWait(50);

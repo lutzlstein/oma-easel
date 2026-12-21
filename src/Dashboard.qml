@@ -212,6 +212,8 @@ ApplicationWindow {
     // The library folds down to its header, by hand or while a batch is
     // generating; showing it during generation keeps it until the next one.
     property bool libraryCollapsed: false
+    // The library's height when dragged, or -1 for the default.
+    property real libraryHeight: -1
     property bool keepLibrary: false
     readonly property bool generatingNow: view === 3 && (making ? cells.some(c => c.state === "pending") : pendingGrid)
     readonly property bool libraryAutoHidden: generatingNow && !keepLibrary && !libraryCollapsed && !expanded && !compact
@@ -264,12 +266,297 @@ ApplicationWindow {
     property var drafts: ["", "", ""]
     property int relationship: 0
     property string message: ""
-    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
-    // On the Theme tab the backgrounds the theme shipped with come first.
-    readonly property var shippedFirst: filter === 1 ? matching.filter(i => kind(i) === "shipped") : []
-    property var library: filter === 1 ? shippedFirst.concat(matching.filter(i => kind(i) !== "shipped")) : matching
-    // What the gallery draws: saved sets, or the library.
-    readonly property var galleryCells: filter === 3 ? sets : library
+    // Images whose file went away while the app was open, such as a
+    // theme's when the theme is deleted: they leave the library.
+    property var missing: []
+    function lost(i) {
+        if (i >= 0 && !missing.includes(i))
+            missing = missing.concat(i);
+    }
+    property var matching: pics.map((_, i) => i).filter(i => !trashed.includes(i) && !missing.includes(i) && (filter === 0 || (filter === 4 && (candidates.includes(i) || kind(i) === "generated")) || (filter === 5 && (imports.includes(pics[i]) || kind(i) === "imported")) || (filter === 1 && origin(i) === themeName) || (filter === 2 && favorites.includes(i))) && label(i).toLowerCase().includes(search.text.toLowerCase()))
+    // Library candidates that went into a theme, by URL: saved in a set,
+    // or applied, which saves one first.
+    property var chosen: (dataSet.chosen || []).reduce((m, u) => (m[u] = true, m), {})
+    // A generated candidate nobody chose: not in a theme's set, and not in
+    // play (the batch on screen, staged, on the desktop or a reference).
+    // Orphans bloat the library, so they sit in a row of their own that
+    // suggests deleting them.
+    // A library candidate (generated or imported) nobody saved to a theme.
+    function draft(i) {
+        return (kind(i) === "generated" || kind(i) === "imported") && !chosen[pics[i]];
+    }
+    function orphaned(i) {
+        return draft(i) && !results.includes(i) && !staged.includes(i) && !applied.includes(i) && !refs.includes(i);
+    }
+    // When this session and the last one started, to say how old what
+    // Oma Easel made is.
+    readonly property date sessionStart: new Date()
+    readonly property var lastLaunch: dataSet.previousLaunch ? new Date(dataSet.previousLaunch) : null
+    // How long ago Oma Easel made an image, as {label, rank}: "This
+    // session", "Last session", "3 days ago", "2 weeks ago"; lower ranks are
+    // newer. Orphans will be cleaned up after 30 days.
+    function age(i) {
+        const record = makers[pics[i]];
+        const made = record && record.createdAt ? new Date(record.createdAt) : null;
+        if (!made || isNaN(made))
+            return i >= dataSet.images.length ? {label: "This session", rank: 0} : {label: "Earlier", rank: 1e6};
+        if (made >= sessionStart)
+            return {label: "This session", rank: 0};
+        if (lastLaunch && made >= lastLaunch)
+            return {label: "Last session", rank: 1};
+        const days = Math.floor((sessionStart - made) / 86400000);
+        if (days < 1)
+            return {label: "Today", rank: 2};
+        if (days < 7)
+            return {label: days === 1 ? "Yesterday" : days + " days ago", rank: 2 + days};
+        const weeks = Math.floor(days / 7);
+        return {label: weeks === 1 ? "1 week ago" : weeks + " weeks ago", rank: 10 + weeks};
+    }
+    // The library in groups: on All one per theme, the active theme first;
+    // elsewhere one. Each group has sections: what the theme shipped with,
+    // on its own at the top; what was added to it by hand or imported; then
+    // what Oma Easel made, by how long ago, its orphans last in each.
+    // {theme, sections: [{kind, title, items, orphans}]}
+    // Saved images in kebabs: each saved set's images side by side, then
+    // versions of one background for other screen shapes (they share its
+    // name), then the rest. links marks an image joined to the next.
+    function kebabs(items) {
+        let order = [], links = {}, used = new Set();
+        const skewer = list => {
+            const mine = list.filter(i => items.includes(i) && !used.has(i));
+            mine.forEach((i, n) => {
+                used.add(i);
+                order.push(i);
+                if (n < mine.length - 1)
+                    links[i] = true;
+            });
+        };
+        for (const set of sets)
+            skewer([...new Set(set.items)]);
+        let byName = new Map();
+        for (const i of items.filter(i => !used.has(i))) {
+            const name = fileName(i).replace(/\.[^.]+$/, "");
+            byName.set(name, (byName.get(name) || []).concat(i));
+        }
+        byName.forEach(skewer);
+        return {order: order, links: links};
+    }
+    // Images related to the selected one: the rest of its saved sets, and
+    // its versions for other screen shapes. The library points them out.
+    readonly property var relatives: {
+        if (selected < 0 || selected >= pics.length)
+            return [];
+        let found = new Set();
+        for (const set of sets)
+            if (set.items.includes(selected))
+                set.items.forEach(i => found.add(i));
+        if (kind(selected) === "theme") {
+            const name = fileName(selected).replace(/\.[^.]+$/, "");
+            pics.forEach((_, i) => {
+                if (kind(i) === "theme" && origin(i) === origin(selected) && fileName(i).replace(/\.[^.]+$/, "") === name)
+                    found.add(i);
+            });
+        }
+        found.delete(selected);
+        return [...found];
+    }
+    readonly property var groups: {
+        if (filter === 3)
+            return [];
+        const byTheme = filter === 0;
+        // A saved candidate is shown by its export in the theme, except on
+        // Generated and Imports, which are about the candidates.
+        const candidatesTab = filter === 4 || filter === 5;
+        let names = byTheme ? [...new Set(matching.map(i => origin(i) || ""))] : [""];
+        names.sort((a, b) => (b === themeName) - (a === themeName) || a.localeCompare(b));
+        return names.map(name => {
+            const mine = (byTheme ? matching.filter(i => (origin(i) || "") === name) : matching)
+                .filter(i => candidatesTab || draft(i) || !(kind(i) === "generated" || kind(i) === "imported"));
+            const drafts = mine.filter(i => draft(i));
+            let sections = [
+                {kind: "shipped", title: "Original", items: mine.filter(i => kind(i) === "shipped"), orphans: []},
+                {kind: "saved", title: "Saved", items: [], orphans: []}
+            ];
+            const saved = kebabs(mine.filter(i => kind(i) !== "shipped" && !draft(i)));
+            sections[1].items = saved.order;
+            sections[1].links = saved.links;
+            let buckets = {};
+            for (const i of drafts) {
+                const when = age(i);
+                const bucket = buckets[when.label] || (buckets[when.label] = {kind: "draft", title: when.label, rank: when.rank, items: [], orphans: []});
+                (orphaned(i) ? bucket.orphans : bucket.items).push(i);
+            }
+            const byAge = Object.values(buckets).sort((a, b) => a.rank - b.rank);
+            sections = sections.filter(sec => sec.items.length).concat(byAge);
+            return {
+                theme: name,
+                count: mine.length,
+                drafts: drafts.length,
+                sections: sections
+            };
+        });
+    }
+    property var library: groups.reduce((all, g) => all.concat(...g.sections.map(sec => sec.items.concat(sec.orphans))), [])
+    readonly property var orphans: groups.reduce((all, g) => all.concat(...g.sections.map(sec => sec.orphans)), [])
+    // Images picked for a bulk action (Ctrl+click, Shift+click, or the
+    // check in a thumbnail's corner), and where a Shift+click range starts.
+    property var picked: []
+    property int pickAnchor: -1
+    function pick(i, modifiers) {
+        if ((modifiers & Qt.ShiftModifier) && pickAnchor >= 0 && library.includes(pickAnchor)) {
+            const a = library.indexOf(pickAnchor), b = library.indexOf(i);
+            const range = library.slice(Math.min(a, b), Math.max(a, b) + 1);
+            picked = [...new Set(picked.concat(range))];
+            return;
+        }
+        picked = listToggle(picked, i);
+        pickAnchor = i;
+    }
+    // What the gallery draws, row by row: a header for each theme on All,
+    // one for each section, and rows of cells. A section's orphans start a
+    // row of their own, faded.
+    readonly property int columns: Math.max(1, Math.floor((gallery.width - 4) / 146))
+    // Rows for some groups, `cols` cells wide: a header for each theme (on
+    // All), for Oma Easel and for each section, then rows of cells; a
+    // section's orphans start a row of their own, faded.
+    // Lines for some groups, `cols` cells across `width`: a header for each
+    // theme (on All), then lines of tiles. A tile is a section (Original,
+    // Saved, a draft age) sized to its images; tiles flow left to right and
+    // wrap to a new line when the next one doesn't fit. Orphans close their
+    // tile, faded.
+    readonly property real tileGap: 18
+    // A group that wraps shows its first row until opened; these are the
+    // opened ones, by key (theme/kind/title).
+    property var opened: ({})
+    function sectionKey(theme, sec) {
+        return (theme || "") + "/" + sec.kind + "/" + sec.title;
+    }
+    function toggleSection(key) {
+        let o = Object.assign({}, opened);
+        if (o[key])
+            delete o[key];
+        else
+            o[key] = true;
+        opened = o;
+    }
+    function rowsFor(list, cols, themeHeaders, width) {
+        const cw = width / cols;
+        let rows = [];
+        for (const g of list) {
+            if (themeHeaders)
+                rows.push({header: "theme", theme: g.theme, count: g.count});
+            let line = null;
+            for (const sec of g.sections) {
+                const all = sec.items.concat(sec.orphans);
+                if (!all.length)
+                    continue;
+                let w = Math.min(all.length, cols);
+                if (!line || line.used + tileGap + w * cw > width + .5) {
+                    line = {tiles: [], used: -tileGap, height: 0};
+                    rows.push(line);
+                }
+                let cells = [];
+                for (let n = 0; n < all.length; n += w)
+                    cells.push({cells: all.slice(n, n + w), links: sec.links || {}});
+                const key = sectionKey(g.theme, sec);
+                const folded = cells.length > 1 && !opened[key];
+                const hidden = folded ? all.length - cells[0].cells.length : 0;
+                if (folded)
+                    cells = cells.slice(0, 1);
+                const tile = {
+                    key: key,
+                    wraps: hidden > 0 || !!opened[key] && all.length > w,
+                    hidden: hidden,
+                    header: "section",
+                    kind: sec.kind,
+                    title: sec.kind === "draft" ? "Drafts · " + sec.title : sec.title,
+                    count: all.length,
+                    orphans: sec.orphans,
+                    width: w * cw,
+                    rows: cells,
+                    height: 26 + cells.length * 94
+                };
+                line.tiles.push(tile);
+                line.used += tileGap + tile.width;
+                line.height = Math.max(line.height, tile.height);
+            }
+        }
+        return rows;
+    }
+    function rowHeight(row) {
+        return row.tiles ? row.height : row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : 94;
+    }
+    // On All, wide libraries lay out in columns, a theme to a column, each
+    // to whichever column is shortest; a column takes at least four
+    // thumbnails.
+    readonly property real blockGap: 22
+    // Blocks to lay out: lists of groups that stay together.
+    readonly property var blocks: filter === 0 ? groups.map(g => [g]) : []
+    readonly property int blockCount: Math.min(blocks.length, Math.max(1, Math.floor((gallery.width + blockGap) / (4 * 146 + blockGap))))
+    readonly property real blockWidth: (gallery.width - blockGap * (blockCount - 1)) / Math.max(1, blockCount)
+    readonly property int blockCells: Math.max(1, Math.floor((blockWidth - 4) / 146))
+    readonly property var masonry: {
+        if (blockCount < 2)
+            return null;
+        let cols = Array.from({length: blockCount}, () => ({rows: [], height: 0}));
+        for (const block of blocks) {
+            const rows = rowsFor(block, blockCells, filter === 0, blockWidth);
+            const height = rows.reduce((h, r) => h + rowHeight(r), 0);
+            const shortest = cols.reduce((m, c) => c.height < m.height ? c : m, cols[0]);
+            shortest.rows = shortest.rows.concat(shortest.rows.length ? [{header: "gap"}] : [], rows);
+            shortest.height = shortest.rows.reduce((h, r) => h + rowHeight(r), 0);
+        }
+        return cols.filter(c => c.rows.length);
+    }
+    // What the gallery draws: rows, or one row holding the columns.
+    readonly property var galleryRows: {
+        if (filter === 3) {
+            const shown = sets.filter(set => !set.items.some(i => missing.includes(i)));
+            let rows = [];
+            for (let n = 0; n < shown.length; n += columns)
+                rows.push({cells: shown.slice(n, n + columns), orphan: false});
+            return rows;
+        }
+        return masonry ? [{masonry: masonry}] : rowsFor(groups, columns, filter === 0, gallery.width);
+    }
+    function holds(row, i) {
+        return row.cells ? row.cells.includes(i) : !!row.tiles && row.tiles.some(t => t.rows.some(r => r.cells.includes(i)));
+    }
+    function masonryHolds(i) {
+        return !!masonry && masonry.some(col => col.rows.some(r => holds(r, i)));
+    }
+    function rowOf(i) {
+        return galleryRows.findIndex(r => holds(r, i));
+    }
+    // Scrolls the library to an image's row.
+    function reveal(i) {
+        // A folded group opens to show it.
+        for (const g of groups)
+            for (const sec of g.sections)
+                if (sec.items.concat(sec.orphans).includes(i) && !opened[sectionKey(g.theme, sec)] && rowOf(i) < 0 && !masonryHolds(i))
+                    toggleSection(sectionKey(g.theme, sec));
+        if (masonry) {
+            // Its column's rows above it give its place.
+            for (const col of masonry) {
+                const at = col.rows.findIndex(r => holds(r, i));
+                if (at < 0)
+                    continue;
+                const y = col.rows.slice(0, at).reduce((h, r) => h + rowHeight(r), 0);
+                if (y < gallery.contentY - gallery.originY || y + 94 > gallery.contentY - gallery.originY + gallery.height)
+                    gallery.contentY = gallery.originY + Math.max(0, Math.min(y - 30, gallery.contentHeight - gallery.height));
+                return;
+            }
+            return;
+        }
+        const row = rowOf(i);
+        if (row < 0)
+            return;
+        // Rows differ in height, so place it twice: the first pass makes
+        // the rows on the way, the second lands with their real heights.
+        gallery.forceLayout();
+        gallery.positionViewAtIndex(row, ListView.Contain);
+        gallery.positionViewAtIndex(row, ListView.Contain);
+    }
     // An image's human-readable name: the one it was given, or one read
     // from its file name ("7-golden-canyons.webp" is "Golden canyons").
     function label(i) {
@@ -562,26 +849,114 @@ ApplicationWindow {
         applied = staged.slice();
         notify("Applied in preview only");
     }
-    readonly property bool trashable: live && (kind(selected) === "generated" || kind(selected) === "imported")
+    function canTrash(i) {
+        return live && (kind(i) === "generated" || kind(i) === "imported");
+    }
+    // Backgrounds added to a theme (not shipped with it) can go too, but
+    // only once confirmed: saved sets that show them go with them.
+    function canDelete(i) {
+        return live && kind(i) === "theme";
+    }
+    readonly property bool trashable: canTrash(selected) || canDelete(selected)
+    // What Trash acts on: the picked images, or else the selected one.
+    readonly property var trashTargets: picked.length ? picked : selected >= 0 ? [selected] : []
+    readonly property bool canTrashTargets: trashTargets.some(i => (canTrash(i) || canDelete(i)) && !staged.includes(i) && !applied.includes(i))
+    function setsWith(list) {
+        return sets.filter(s => s.items.some(i => list.includes(i)));
+    }
     function trashSelected() {
-        if (!trashable) {
-            notify(kind(selected) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
+        const list = trashTargets.slice();
+        const theme = list.filter(i => canDelete(i) && !staged.includes(i) && !applied.includes(i));
+        if (!theme.length) {
+            trashImages(list);
             return;
         }
-        if (staged.includes(selected) || applied.includes(selected)) {
+        const using = setsWith(theme);
+        askDelete((theme.length === 1 ? "Delete " + label(theme[0]) + "?" : "Delete " + theme.length + " theme backgrounds?"),
+                  (theme.length === 1 ? "It was added to " + (origin(theme[0]) || "a theme") : "They were added to a theme")
+                  + " and will move to the trash" + (using.length ? ", and " + (using.length === 1 ? "the set " + using[0].name + " goes" : using.length + " saved sets go") + " with " + (theme.length === 1 ? "it." : "them.") : ".")
+                  + (list.length > theme.length ? " The other selected images go to the trash too." : ""),
+                  false, () => trashImages(list, true));
+    }
+    // Drops sets the desktop forgot, as {name, theme}.
+    function forgetSets(gone) {
+        sets = sets.filter(s => !gone.some(g => g.name === s.name && g.theme === s.theme));
+    }
+    function trashImages(list, confirmed) {
+        if (list.length === 1 && !canTrash(list[0]) && !(confirmed && canDelete(list[0]))) {
+            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
+            return;
+        }
+        if (list.length === 1 && (staged.includes(list[0]) || applied.includes(list[0]))) {
             notify("Unstage it first; it is on the desktop");
             return;
         }
-        const result = desktop.trash(pics[selected]);
-        notify(result.message);
-        if (!result.ok)
+        let gone = [], kept = 0, failed = "";
+        for (const i of list) {
+            const deletable = confirmed && canDelete(i);
+            if (!(canTrash(i) || deletable) || staged.includes(i) || applied.includes(i)) {
+                kept++;
+                continue;
+            }
+            const result = deletable ? desktop.deleteBackground(pics[i]) : desktop.trash(pics[i]);
+            if (result.ok) {
+                gone.push(i);
+                if (result.sets)
+                    forgetSets(result.sets);
+            } else {
+                failed = result.message;
+            }
+        }
+        if (list.length === 1)
+            notify(failed || "Moved " + label(list[0]) + " to the trash");
+        else
+            notify(failed || ["Moved " + gone.length + (gone.length === 1 ? " image" : " images") + " to the trash",
+                              kept ? kept + " locked or on the desktop stayed" : ""].filter(t => t).join(" · "));
+        forgetImages(gone);
+    }
+    function forgetImages(gone) {
+        if (!gone.length)
             return;
-        trashed = trashed.concat(selected);
-        refs = refs.filter(i => i !== selected);
-        favorites = favorites.filter(i => i !== selected);
-        results = results.filter(i => i !== selected);
-        cells = cells.filter(c => c.art !== selected);
-        browse(1);
+        // The selection moves on to the next image that stays.
+        if (gone.includes(selected)) {
+            const at = library.indexOf(selected);
+            const next = library.slice(at + 1).concat(library.slice(0, Math.max(0, at))).find(i => !gone.includes(i));
+            if (next !== undefined)
+                choose(next);
+        }
+        trashed = trashed.concat(gone);
+        refs = refs.filter(i => !gone.includes(i));
+        favorites = favorites.filter(i => !gone.includes(i));
+        results = results.filter(i => !gone.includes(i));
+        cells = cells.filter(c => !gone.includes(c.art));
+        picked = picked.filter(i => !gone.includes(i));
+    }
+    // Deleting a saved set, once confirmed; its images can go with it.
+    function deleteSet(set) {
+        const own = [...new Set(set.items)].filter(i => canDelete(i));
+        askDelete("Delete the set " + set.name + "?",
+                  "The set is forgotten" + (own.length ? "; its images stay in " + set.theme + "'s backgrounds unless you tick the box." : "."),
+                  own.length > 0, withImages => {
+            const onDesktop = withImages && own.some(i => staged.includes(i) || applied.includes(i));
+            if (onDesktop) {
+                notify("Its images are on the desktop; apply something else first");
+                return;
+            }
+            const result = desktop.deleteSet(set.theme, set.name, withImages);
+            notify(result.message);
+            if (!result.ok)
+                return;
+            forgetSets(result.sets);
+            if (withImages)
+                forgetImages(own);
+        });
+    }
+    function askDelete(title, body, offerImages, run) {
+        confirmDelete.title = title;
+        confirmDelete.body = body;
+        confirmDelete.offerImages = offerImages;
+        confirmDelete.run = run;
+        confirmDelete.open();
     }
     // Every action, for the command palette: [name, keys, run].
     readonly property var actions: [
@@ -631,6 +1006,7 @@ ApplicationWindow {
         onActivated: {
             expanded = false;
             inspect = false;
+            picked = [];
             page = 0;
             work.forceActiveFocus();
         }
@@ -645,7 +1021,7 @@ ApplicationWindow {
         if (view !== 3)
             view = 1;
         if (filter !== 3)
-            gallery.positionViewAtIndex(galleryCells.indexOf(selected), GridView.Contain);
+            reveal(selected);
         page = 0;
         expanded = false;
     }
@@ -954,12 +1330,15 @@ ApplicationWindow {
         property int art: 0
         // Oma Easel's mark in the corner of what it made.
         property bool badged: true
-        source: art >= 0 ? pics[art] || "" : ""
+        // In the app, from the small copies cached on disk.
+        source: art >= 0 && pics[art] ? (typeof thumbnails !== "undefined" ? "image://thumb/" + pics[art] : pics[art]) : ""
         asynchronous: true
         cache: true
         sourceSize.width: width < 250 ? 360 : 1500
         fillMode: Image.PreserveAspectCrop
         clip: true
+        // Later, so the library can drop it without ending this item mid-signal.
+        onStatusChanged: if (status === Image.Error) Qt.callLater(lost, art)
         Badge {
             visible: artImage.badged && artImage.status === Image.Ready && artImage.width >= 48 && byEasel(artImage.art)
             size: Math.max(16, Math.min(28, Math.round(Math.min(artImage.paintedWidth, artImage.paintedHeight) * .2)))
@@ -1023,6 +1402,360 @@ ApplicationWindow {
             width: 10
             height: 7
             color: "#e8e8e8"
+        }
+    }
+    // One line of the library: a row, or tiles side by side, each a
+    // section's header over its rows of thumbnails.
+    component LibraryLine: Item {
+        id: lineItem
+        property var entry: ({})
+        property real cellWidth: 146
+        height: rowHeight(entry)
+        LibraryRow {
+            visible: !lineItem.entry.tiles
+            entry: lineItem.entry.tiles ? ({}) : lineItem.entry
+            width: lineItem.width
+            cellWidth: lineItem.cellWidth
+        }
+        Row {
+            spacing: tileGap
+            Repeater {
+                model: lineItem.entry.tiles || []
+                Column {
+                    readonly property var tile: modelData
+                    width: tile.width
+                    LibraryRow {
+                        entry: tile
+                        width: tile.width
+                        height: 26
+                        cellWidth: lineItem.cellWidth
+                    }
+                    Repeater {
+                        model: tile.rows
+                        LibraryRow {
+                            entry: modelData
+                            width: tile.width
+                            cellWidth: lineItem.cellWidth
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // One row of the library: a header, or a row of thumbnails.
+    component LibraryRow: Item {
+        id: rowItem
+        property var entry: ({})
+        property real cellWidth: 146
+        height: rowHeight(entry)
+        // On All, each theme's name and colors head its backgrounds.
+        RowLayout {
+            visible: rowItem.entry.header === "theme"
+            anchors.fill: parent
+            anchors.leftMargin: 3
+            anchors.topMargin: 6
+            spacing: 6
+            // The theme's name in a box like the theme picker's,
+            // its hues as a bar along the bottom edge.
+            Rectangle {
+                readonly property var hues: dataSet.themes[rowItem.entry.theme] || {}
+                implicitWidth: themeTitle.implicitWidth + 20
+                implicitHeight: 28
+                color: panel
+                border.color: line
+                Txt {
+                    id: themeTitle
+                    x: 10
+                    y: 3
+                    text: (rowItem.entry.theme || "No theme").replace(/-/g, " ")
+                    font.bold: true
+                    color: rowItem.entry.theme === themeName ? highlight : ink
+                }
+                Row {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    height: 4
+                    Repeater {
+                        model: ["red", "yellow", "green", "cyan", "blue", "magenta"]
+                        Rectangle {
+                            width: parent.width / 6
+                            height: 4
+                            color: parent.parent.hues[modelData] || parent.parent.hues["color" + (index + 1)] || line
+                        }
+                    }
+                }
+            }
+            Txt {
+                text: rowItem.entry.count + (rowItem.entry.theme === themeName ? " · active" : "")
+                color: subtle
+            }
+            Item {
+                Layout.fillWidth: true
+            }
+        }
+        // A section: Original, Saved, or how long ago a draft was made.
+        // Its orphans are suggested for deletion.
+        RowLayout {
+            objectName: rowItem.entry.header === "section" ? "section-" + rowItem.entry.title : ""
+            visible: rowItem.entry.header === "section"
+            anchors.fill: parent
+            anchors.leftMargin: 3
+            anchors.rightMargin: 3
+            anchors.topMargin: 4
+            spacing: 6
+            // A tile one or two thumbnails wide keeps to the essentials.
+            readonly property bool narrow: rowItem.width < 460
+            Txt {
+                text: rowItem.entry.title || ""
+                font.bold: true
+                color: rowItem.entry.kind === "draft" ? ink : subtle
+            }
+            // The count, unless they are all orphans and the next says so.
+            Txt {
+                readonly property int orphanCount: (rowItem.entry.orphans || []).length
+                visible: orphanCount < (rowItem.entry.count || 0)
+                text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")
+                color: subtle
+            }
+            Txt {
+                Layout.fillWidth: true
+                Layout.minimumWidth: implicitWidth
+                visible: (rowItem.entry.orphans || []).length > 0
+                text: (rowItem.entry.orphans || []).length + (parent.narrow ? " orphaned" : " orphaned · suggested for deletion")
+                color: subtle
+            }
+            Item {
+                Layout.fillWidth: true
+                visible: !(rowItem.entry.orphans || []).length
+            }
+            Btn {
+                objectName: "fold-" + (rowItem.entry.key || "")
+                visible: !!rowItem.entry.wraps
+                implicitHeight: 22
+                text: rowItem.entry.hidden ? "+" + rowItem.entry.hidden + " more" : "Less"
+                onClicked: toggleSection(rowItem.entry.key)
+            }
+            Btn {
+                objectName: "select-orphans"
+                visible: live && (rowItem.entry.orphans || []).length > 0
+                implicitHeight: 22
+                text: parent.narrow ? "Select" : "Select orphans"
+                ToolTip.visible: hovered && parent.narrow
+                ToolTip.text: "Select the orphans, suggested for deletion"
+                onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
+            }
+        }
+        Row {
+            visible: !!rowItem.entry.cells
+            Repeater {
+                model: rowItem.entry.cells || []
+                delegate: Item {
+                    width: rowItem.cellWidth
+                    height: 94
+                    property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
+                    // Joined to the next cell, kebab-style: one set, or one
+                    // background's versions. Above the next cell, so the
+                    // dash shows across the gap. Grey until one of them is
+                    // selected; then the dash and its relatives light up.
+                    readonly property bool linked: typeof modelData === "number" && !!(rowItem.entry.links || {})[imageIndex]
+                                                   && index < (rowItem.entry.cells || []).length - 1
+                    readonly property bool related: typeof modelData === "number" && relatives.includes(imageIndex)
+                    readonly property bool lit: imageIndex === selected || related
+                    z: linked ? 1 : 0
+                    Rectangle {
+                        objectName: "link-" + imageIndex
+                        visible: parent.linked
+                        z: 2
+                        x: parent.width - 9
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18
+                        height: 2
+                        color: parent.lit ? highlight : line
+                        opacity: parent.lit ? 1 : .6
+                    }
+                    readonly property bool isPicked: typeof modelData === "number" && picked.includes(imageIndex)
+                    Rectangle {
+                        visible: imageIndex >= 0
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        color: isPicked ? Qt.alpha(highlight, .18) : panel
+                        // Relatives of the selection get a fainter frame.
+                        border.color: selected === imageIndex || isPicked ? highlight : parent.related ? Qt.alpha(highlight, .45) : "transparent"
+                        border.width: 2
+                        Art {
+                            id: thumb
+                            objectName: "thumb-" + imageIndex
+                            art: imageIndex
+                            // Orphans are faded: suggested for deletion.
+                            opacity: filter !== 3 && orphaned(imageIndex) && !isPicked ? .6 : 1
+                            x: 4
+                            y: 4
+                            width: parent.width - 8
+                            height: parent.height - 8
+                            fillMode: Image.PreserveAspectFit
+                            Lock {
+                                objectName: "lock-" + imageIndex
+                                visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
+                                x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
+                                y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
+                                id: lock
+                                readonly property bool hovered: visible && touch.containsMouse && touch.mouseX >= x && touch.mouseX <= x + width
+                                                                && touch.mouseY >= y && touch.mouseY <= y + height
+                            }
+                            MouseArea {
+                                id: touch
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                // Dragging carries a copy (ghost) at window level, so the
+                                // thumbnail stays in its cell and the gallery doesn't scroll.
+                                preventStealing: true
+                                property point origin
+                                property bool dragged: false
+                                onPressed: mouse => {
+                                    origin = Qt.point(mouse.x, mouse.y);
+                                    dragged = false;
+                                }
+                                onPositionChanged: mouse => {
+                                    if (!pressed || filter === 3)
+                                        return;
+                                    if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
+                                        return;
+                                    // The displays are the drop targets, so they come into view.
+                                    if (!dragged && !compact) {
+                                        view = 0;
+                                        expanded = false;
+                                    }
+                                    dragged = true;
+                                    const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                    ghost.art = imageIndex;
+                                    ghost.x = p.x - ghost.width / 2;
+                                    ghost.y = p.y - ghost.height / 2;
+                                    ghost.Drag.active = true;
+                                }
+                                onReleased: mouse => {
+                                    // The references take a drop by where it lands, so
+                                    // it can't miss on the way through the controls.
+                                    // Staging or adding a reference can move this cell to another row
+                                    // and end this delegate, so hold on to what comes after.
+                                    const g = ghost, art = imageIndex;
+                                    const p = mapToItem(win.contentItem, mouse.x, mouse.y);
+                                    if (g.Drag.active && overReferences(p.x, p.y)) {
+                                        g.Drag.cancel();
+                                        addReference(art);
+                                    } else if (g.Drag.active) {
+                                        g.Drag.drop();
+                                    }
+                                    g.Drag.active = false;
+                                }
+                                onCanceled: {
+                                    ghost.Drag.active = false;
+                                    dragged = false;
+                                }
+                                onClicked: mouse => {
+                                    if (dragged)
+                                        return;
+                                    // Ctrl+click picks one more, Shift+click a run.
+                                    if (filter !== 3 && (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                                        pick(imageIndex, mouse.modifiers);
+                                        return;
+                                    }
+                                    picked = [];
+                                    pickAnchor = imageIndex;
+                                    if (filter === 3) {
+                                        staged = modelData.items.slice();
+                                        if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
+                                            themeIndex = themes.indexOf(modelData.theme);
+                                        view = 0;
+                                    } else {
+                                        choose(imageIndex);
+                                        view = 1;
+                                    }
+                                    expanded = false;
+                                    page = 0;
+                                }
+                                // A set's first click already staged all of it; the second
+                                // click must not put its first image on the selected display.
+                                onDoubleClicked: {
+                                    if (filter !== 3)
+                                        assign(imageIndex, target);
+                                }
+                                ToolTip.visible: containsMouse && !thumb.Drag.active
+                                // One tooltip is shared by every item, so the padlock's
+                                // words come from here, and only over the padlock.
+                                ToolTip.text: lock.hovered ? "Shipped with the theme · locked"
+                                              : filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
+                            }
+                        }
+                        // A saved set's Delete, in the corner, asks first.
+                        Rectangle {
+                            objectName: "delete-set-" + (filter === 3 ? modelData.name : "")
+                            visible: filter === 3 && live && (touch.containsMouse || removeSet.containsMouse)
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: 6
+                            width: deleteLabel.implicitWidth + 12
+                            height: 20
+                            color: removeSet.containsMouse ? ink : "#c0000000"
+                            Txt {
+                                id: deleteLabel
+                                anchors.centerIn: parent
+                                text: "Delete"
+                                color: removeSet.containsMouse ? bg : "#e8e8e8"
+                            }
+                            MouseArea {
+                                id: removeSet
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: deleteSet(modelData)
+                            }
+                        }
+                        // A check in the corner picks it, for Trash.
+                        Rectangle {
+                            objectName: "pick-" + imageIndex
+                            visible: filter !== 3 && (isPicked || touch.containsMouse || check.containsMouse || picked.length > 0)
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: 6
+                            width: 18
+                            height: 18
+                            color: isPicked ? highlight : "#c0000000"
+                            border.color: isPicked ? highlight : "#e8e8e8"
+                            border.width: 1
+                            Txt {
+                                anchors.centerIn: parent
+                                visible: isPicked
+                                text: "✓"
+                                color: bg
+                                font.bold: true
+                            }
+                            MouseArea {
+                                id: check
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => pick(imageIndex, mouse.modifiers)
+                            }
+                        }
+                        Rectangle {
+                            visible: filter === 3 || favorites.includes(imageIndex)
+                            anchors.bottom: parent.bottom
+                            anchors.left: parent.left
+                            height: 23
+                            width: caption.width + 10
+                            color: "#cc151515"
+                            Txt {
+                                id: caption
+                                anchors.centerIn: parent
+                                color: "white"
+                                text: typeof modelData === "number" ? "★" : modelData.name
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     component Rule: Rectangle {
@@ -2016,7 +2749,36 @@ ApplicationWindow {
                             onClicked: applyStaged()
                         }
                     }
-                    Rule {}
+                    // The line above the library: drag it to give the library
+                    // more height and the stage less; double-click to reset.
+                    Rule {
+                        objectName: "library-splitter"
+                        z: 2
+                        color: splitter.containsMouse || splitter.pressed ? highlight : line
+                        MouseArea {
+                            id: splitter
+                            enabled: !compact && !expanded && !libraryHidden
+                            anchors.fill: parent
+                            anchors.topMargin: -5
+                            anchors.bottomMargin: -5
+                            hoverEnabled: true
+                            cursorShape: enabled ? Qt.SizeVerCursor : Qt.ArrowCursor
+                            preventStealing: true
+                            property real startY
+                            property real startHeight
+                            onPressed: mouse => {
+                                startY = mapToItem(win.contentItem, mouse.x, mouse.y).y;
+                                startHeight = gallery.height;
+                            }
+                            onPositionChanged: mouse => {
+                                if (!pressed)
+                                    return;
+                                const y = mapToItem(win.contentItem, mouse.x, mouse.y).y;
+                                libraryHeight = startHeight + startY - y;
+                            }
+                            onDoubleClicked: libraryHeight = -1
+                        }
+                    }
                     RowLayout {
                         visible: !compact || page === 2
                         Layout.fillWidth: true
@@ -2075,6 +2837,30 @@ ApplicationWindow {
                                 color: panel
                             }
                         }
+                        Txt {
+                            visible: picked.length > 0 && filter !== 3
+                            text: picked.length + " selected"
+                            color: highlight
+                            font.bold: true
+                            leftPadding: 12
+                            rightPadding: 4
+                        }
+                        Btn {
+                            visible: picked.length > 0 && filter !== 3
+                            text: "Clear"
+                            onClicked: picked = []
+                        }
+                        Btn {
+                            objectName: "library-trash"
+                            visible: filter !== 3 && live
+                            text: picked.length ? "Trash " + picked.length : "Trash"
+                            enabled: canTrashTargets
+                            onClicked: trashSelected()
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: picked.length ? "Move the selected images to the trash · Shift+Delete"
+                                                        : "Move " + label(selected) + " to the trash · Shift+Delete. Ctrl+click or Shift+click to select several"
+                        }
                         Btn {
                             text: work.width < 800 ? "+" : "Import"
                             onClicked: picker.open()
@@ -2085,18 +2871,20 @@ ApplicationWindow {
                             onClicked: expanded = !expanded
                         }
                     }
-                    GridView {
+                    ListView {
                         id: gallery
+                        objectName: "gallery"
                         visible: (!compact || page === 2) && !libraryHidden
                         Layout.fillWidth: true
                         Layout.fillHeight: expanded || compact
-                        Layout.preferredHeight: win.height > 1050 ? 94 * Math.floor(win.height * 0.42 / 94) : win.height < 760 || win.width < 1100 ? 94 : 188
+                        Layout.preferredHeight: libraryHeight >= 0 ? Math.max(94, Math.min(libraryHeight, work.height - 260))
+                                                : win.height > 1050 ? 94 * Math.floor(win.height * 0.42 / 94) : win.height < 760 || win.width < 1100 ? 94 : 188
                         Layout.leftMargin: 14
                         Layout.rightMargin: 14
                         clip: true
-                        cellWidth: width / Math.max(1, Math.floor(width / 146))
-                        cellHeight: 94
-                        model: galleryCells
+                        readonly property real cellWidth: width / columns
+                        readonly property real cellHeight: 94
+                        model: galleryRows
                         ScrollBar.vertical: SquareBar {}
                         Txt {
                             anchors.centerIn: parent
@@ -2105,117 +2893,29 @@ ApplicationWindow {
                             color: subtle
                         }
                         delegate: Item {
-                            width: gallery.cellWidth
-                            height: gallery.cellHeight
-                            property int imageIndex: typeof modelData === "number" ? modelData : modelData.items[0]
-                            Rectangle {
-                                visible: imageIndex >= 0
-                                anchors.fill: parent
-                                anchors.margins: 3
-                                color: panel
-                                border.color: selected === imageIndex ? highlight : "transparent"
-                                border.width: 2
-                                Art {
-                                    id: thumb
-                                    objectName: "thumb-" + imageIndex
-                                    art: imageIndex
-                                    x: 4
-                                    y: 4
-                                    width: parent.width - 8
-                                    height: parent.height - 8
-                                    fillMode: Image.PreserveAspectFit
-                                    Lock {
-                                        objectName: "lock-" + imageIndex
-                                        visible: filter !== 3 && thumb.status === Image.Ready && kind(imageIndex) === "shipped"
-                                        x: Math.max(0, thumb.width - thumb.paintedWidth) / 2 + 4
-                                        y: Math.max(0, thumb.height - thumb.paintedHeight) / 2 + 4
-                                        ToolTip.visible: touch.containsMouse
-                                        ToolTip.delay: 600
-                                        ToolTip.text: "Shipped with the theme · locked"
-                                    }
-                                    MouseArea {
-                                        id: touch
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        // Dragging carries a copy (ghost) at window level, so the
-                                        // thumbnail stays in its cell and the gallery doesn't scroll.
-                                        preventStealing: true
-                                        property point origin
-                                        property bool dragged: false
-                                        onPressed: mouse => {
-                                            origin = Qt.point(mouse.x, mouse.y);
-                                            dragged = false;
-                                        }
-                                        onPositionChanged: mouse => {
-                                            if (!pressed || filter === 3)
-                                                return;
-                                            if (!dragged && Math.hypot(mouse.x - origin.x, mouse.y - origin.y) < Qt.styleHints.startDragDistance)
-                                                return;
-                                            // The displays are the drop targets, so they come into view.
-                                            if (!dragged && !compact) {
-                                                view = 0;
-                                                expanded = false;
+                            width: gallery.width
+                            height: modelData.masonry ? Math.max(...modelData.masonry.map(c => c.height)) : rowHeight(modelData)
+                            LibraryLine {
+                                visible: !modelData.masonry
+                                entry: modelData.masonry ? ({}) : modelData
+                                width: gallery.width
+                                cellWidth: gallery.cellWidth
+                            }
+                            // Wide: columns of rows.
+                            Row {
+                                spacing: blockGap
+                                Repeater {
+                                    model: modelData.masonry || []
+                                    Column {
+                                        width: blockWidth
+                                        Repeater {
+                                            model: modelData.rows
+                                            LibraryLine {
+                                                entry: modelData
+                                                width: blockWidth
+                                                cellWidth: blockWidth / blockCells
                                             }
-                                            dragged = true;
-                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                            ghost.art = imageIndex;
-                                            ghost.x = p.x - ghost.width / 2;
-                                            ghost.y = p.y - ghost.height / 2;
-                                            ghost.Drag.active = true;
                                         }
-                                        onReleased: mouse => {
-                                            // The references take a drop by where it lands, so
-                                            // it can't miss on the way through the controls.
-                                            const p = mapToItem(win.contentItem, mouse.x, mouse.y);
-                                            if (ghost.Drag.active && overReferences(p.x, p.y)) {
-                                                ghost.Drag.cancel();
-                                                addReference(imageIndex);
-                                            } else if (ghost.Drag.active) {
-                                                ghost.Drag.drop();
-                                            }
-                                            ghost.Drag.active = false;
-                                        }
-                                        onCanceled: {
-                                            ghost.Drag.active = false;
-                                            dragged = false;
-                                        }
-                                        onClicked: {
-                                            if (dragged)
-                                                return;
-                                            if (filter === 3) {
-                                                staged = modelData.items.slice();
-                                                if (modelData.theme && themes.indexOf(modelData.theme) >= 0)
-                                                    themeIndex = themes.indexOf(modelData.theme);
-                                                view = 0;
-                                            } else {
-                                                choose(imageIndex);
-                                                view = 1;
-                                            }
-                                            expanded = false;
-                                            page = 0;
-                                        }
-                                        // A set's first click already staged all of it; the second
-                                        // click must not put its first image on the selected display.
-                                        onDoubleClicked: {
-                                            if (filter !== 3)
-                                                assign(imageIndex, target);
-                                        }
-                                        ToolTip.visible: containsMouse && !thumb.Drag.active
-                                        ToolTip.text: filter === 3 && modelData.theme ? modelData.name + " · " + modelData.theme : label(imageIndex)
-                                    }
-                                }
-                                Rectangle {
-                                    visible: filter === 3 || favorites.includes(imageIndex)
-                                    anchors.bottom: parent.bottom
-                                    anchors.left: parent.left
-                                    height: 23
-                                    width: caption.width + 10
-                                    color: "#cc151515"
-                                    Txt {
-                                        id: caption
-                                        anchors.centerIn: parent
-                                        color: "white"
-                                        text: typeof modelData === "number" ? "★" : modelData.name
                                     }
                                 }
                             }
@@ -2451,6 +3151,10 @@ ApplicationWindow {
                 notify(result.message);
                 return;
             }
+            // What went into the set is chosen, no longer an orphan.
+            let c = Object.assign({}, chosen);
+            staged.forEach(i => c[pics[i]] = true);
+            chosen = c;
             const fresh = result.files.filter(f => !pics.includes(f));
             addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
             added = added.concat(fresh);
@@ -2463,6 +3167,47 @@ ApplicationWindow {
                 applyAfterSave = false;
                 if (set)
                     applyStaged();
+            }
+        }
+    }
+    // Asks before anything a set depends on is deleted.
+    Dialog {
+        id: confirmDelete
+        objectName: "confirm-delete"
+        property string body: ""
+        property bool offerImages: false
+        property var run: null
+        anchors.centerIn: parent
+        width: Math.min(win.width - 40, 460)
+        modal: true
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        background: Rectangle {
+            color: bg
+            border.color: ink
+        }
+        onAboutToShow: {
+            alsoImages.checked = false;
+            standardButton(Dialog.Ok).text = "Delete";
+        }
+        onAccepted: {
+            if (run)
+                run(alsoImages.checked);
+            run = null;
+        }
+        onRejected: run = null
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            Txt {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                text: confirmDelete.body
+            }
+            CheckBox {
+                id: alsoImages
+                visible: confirmDelete.offerImages
+                text: "Also move its images to the trash"
             }
         }
     }
@@ -2656,11 +3401,15 @@ ApplicationWindow {
     // Closing the window ends a preview the way Revert does.
     onClosing: revertPreview()
     Component.onCompleted: {
-        // --open=settings (or queue, palette, keys, collapsed) opens it, for screenshots.
+        // --open=settings (or queue, palette, keys, collapsed, all) opens it, for screenshots.
         const opening = (Qt.application.arguments.find(a => a.startsWith("--open=")) || "").slice(7);
         const surfaces = {settings: settings, queue: queue, keys: keys};
         if (opening === "collapsed")
             libraryCollapsed = true;
+        if (opening === "all") {
+            filter = 0;
+            expanded = true;
+        }
         if (opening === "palette")
             commandPalette.show();
         else if (surfaces[opening])

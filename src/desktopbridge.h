@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QJsonObject>
@@ -93,6 +95,15 @@ public:
     // Moves generated or imported artwork to the trash; anything else is
     // refused. Returns {ok, message}.
     Q_INVOKABLE QVariantMap trash(const QString &image);
+    // Moves a background that was added to a theme (not one it shipped
+    // with) to the trash: an Oma Easel export with its master, record and
+    // versions. Saved sets that show it go too. Returns {ok, message, sets
+    // (the dropped sets, as {name, theme})}.
+    Q_INVOKABLE QVariantMap deleteBackground(const QString &image);
+    // Forgets a saved set; with `images`, its backgrounds go to the trash
+    // too, as deleteBackground does, but none the theme shipped with.
+    // Returns {ok, message, sets}.
+    Q_INVOKABLE QVariantMap deleteSet(const QString &theme, const QString &name, bool images);
     // Gives an image a human name. A background added to a theme also takes
     // it as its file name ("7-golden-canyons.webp"), versions and master
     // included, unless it's on the desktop right now; library artwork keeps
@@ -100,6 +111,10 @@ public:
     // locked. Returns {ok, message, image (its URL now), name}.
     Q_INVOKABLE QVariantMap rename(const QString &image, const QString &name);
     Q_INVOKABLE void copyText(const QString &text) const;
+
+private:
+    // Drops saved sets that match; returns them as {name, theme}.
+    QVariantList dropSets(const std::function<bool(const QJsonObject &)> &match) const;
 
 signals:
     void perScreenChanged();

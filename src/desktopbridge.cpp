@@ -1,6 +1,7 @@
 #include "desktopbridge.h"
 
 #include <QClipboard>
+#include <QDateTime>
 #include <QDir>
 #include <QGuiApplication>
 #include <QDirIterator>
@@ -147,7 +148,9 @@ QVariantMap DesktopBridge::collect() const {
         makers.insert(QUrl::fromLocalFile(canonical(path)).toString(),
                       QVariantMap{{"backend", backend},
                                   {"model", record.value("model").toString()},
-                                  {"createdAt", record.value("createdAt").toString()}});
+                                  // Records from before createdAt go by the file's date.
+                                  {"createdAt", record.contains("createdAt") ? record.value("createdAt").toString()
+                                                : QFileInfo(path).lastModified().toString(Qt::ISODate)}});
     };
     // The artwork library, newest generation first.
     for (const QString &theme : QDir(m_paths.artwork).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
@@ -168,7 +171,10 @@ QVariantMap DesktopBridge::collect() const {
     }
 
     // Backgrounds Oma Easel added to a theme keep their record beside the
-    // master; versions for other screen shapes share its name.
+    // master; versions for other screen shapes share its name. The record
+    // names the library candidate it came from: candidates never chosen
+    // this way are orphans, suggested for deletion.
+    QStringList chosen;
     for (const QString &theme : QDir(m_paths.data).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QDir masters(m_paths.data + "/" + theme);
         for (const QString &name : masters.entryList({"*.json"}, QDir::Files)) {
@@ -180,6 +186,9 @@ QVariantMap DesktopBridge::collect() const {
             if (exported.isEmpty())
                 continue;
             made(exported, record);
+            const QString candidate = record.value("candidate").toString();
+            if (!candidate.isEmpty() && QFileInfo(candidate).isFile())
+                chosen << QUrl::fromLocalFile(canonical(candidate)).toString();
             const QDir exports = QFileInfo(exported).absoluteDir();
             const QString base = QFileInfo(name).completeBaseName();
             for (const QString &shape : exports.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
@@ -216,6 +225,20 @@ QVariantMap DesktopBridge::collect() const {
                 sets << set;
         }
 
+    // When the last session started, so the library can tell this
+    // session's images from the last one's; this launch becomes the last.
+    QString previousLaunch;
+    {
+        QFile launches(m_paths.data + "/launches.json");
+        if (launches.open(QIODevice::ReadOnly))
+            previousLaunch = QJsonDocument::fromJson(launches.readAll()).object().value("last").toString();
+        launches.close();
+        QDir().mkpath(m_paths.data);
+        // A screenshot isn't a session.
+        if (qEnvironmentVariableIsEmpty("OMA_EASEL_SCREENSHOT") && launches.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            launches.write(QJsonDocument(QJsonObject{{"last", QDateTime::currentDateTime().toString(Qt::ISODate)}}).toJson());
+    }
+
     // A map's keys come out sorted, so the active theme is named.
     return {{"active", active},
             {"themes", themes},
@@ -225,6 +248,8 @@ QVariantMap DesktopBridge::collect() const {
             {"kinds", kinds},
             {"scenes", scenes},
             {"makers", makers},
+            {"chosen", chosen},
+            {"previousLaunch", previousLaunch},
             {"names", names},
             {"reduceMotion", reduceMotion()},
             {"displays", displays},
@@ -252,6 +277,95 @@ QVariantMap DesktopBridge::trash(const QString &image) {
     if (!QFile::moveToTrash(path))
         return {{"ok", false}, {"message", tr("Could not move %1 to the trash.").arg(shortName(path))}};
     return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}};
+}
+
+QVariantList DesktopBridge::dropSets(const std::function<bool(const QJsonObject &)> &match) const {
+    QFile store(m_paths.data + "/sets.json");
+    if (!store.open(QIODevice::ReadOnly))
+        return {};
+    QJsonArray records = QJsonDocument::fromJson(store.readAll()).array();
+    store.close();
+    QVariantList dropped;
+    for (int i = records.size() - 1; i >= 0; --i) {
+        const QJsonObject record = records.at(i).toObject();
+        if (!match(record))
+            continue;
+        dropped.prepend(QVariantMap{{"name", record.value("name").toString()}, {"theme", record.value("theme").toString()}});
+        records.removeAt(i);
+    }
+    if (dropped.isEmpty())
+        return {};
+    QSaveFile out(store.fileName());
+    if (!out.open(QIODevice::WriteOnly) || out.write(QJsonDocument(records).toJson()) < 0 || !out.commit())
+        return {};
+    return dropped;
+}
+
+QVariantMap DesktopBridge::deleteBackground(const QString &image) {
+    auto failed = [](const QString &message) { return QVariantMap{{"ok", false}, {"message", message}}; };
+    const QString path = canonical(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
+    const QString root = canonical(m_paths.userBackgrounds) + "/";
+    if (!path.startsWith(root) || !QFileInfo(path).isFile())
+        return failed(tr("Only backgrounds added to a theme can be deleted; the ones it shipped with are locked."));
+    const QStringList parts = path.mid(root.size()).split('/');
+    const QString theme = parts.value(0);
+    QString error;
+    // An Oma Easel export takes its master, record and versions along.
+    // Like Library::remove, it is deleted where there is no trash.
+    QString exported;
+    if (parts.size() == 2) {
+        const auto added = Library(m_paths).addedBackgrounds(theme);
+        for (auto it = added.begin(); it != added.end(); ++it)
+            if (canonical(it.key()) == path)
+                exported = it.key();
+    }
+    if (!exported.isEmpty() ? !Library(m_paths).remove(exported, theme, &error) : !(QFile::moveToTrash(path) || QFile::remove(path)))
+        return failed(error.isEmpty() ? tr("Could not move %1 to the trash.").arg(shortName(path)) : error);
+    // Sets that showed it are gone with it.
+    const QString url = QUrl::fromLocalFile(path).toString();
+    const QVariantList sets = dropSets([&](const QJsonObject &record) {
+        if (canonical(QUrl(record.value("background").toString()).toLocalFile()) == path)
+            return true;
+        for (const QJsonValue &shown : record.value("displays").toObject())
+            if (canonical(QUrl(shown.toString()).toLocalFile()) == path || shown.toString() == url)
+                return true;
+        return false;
+    });
+    return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}, {"sets", sets}};
+}
+
+QVariantMap DesktopBridge::deleteSet(const QString &theme, const QString &name, bool images) {
+    QStringList files;
+    const QVariantList sets = dropSets([&](const QJsonObject &record) {
+        if (record.value("name").toString() != name || record.value("theme").toString() != theme)
+            return false;
+        files << record.value("background").toString();
+        for (const QJsonValue &shown : record.value("displays").toObject())
+            files << shown.toString();
+        return true;
+    });
+    if (sets.isEmpty())
+        return {{"ok", false}, {"message", tr("Could not delete the set %1.").arg(name)}};
+    files.removeDuplicates();
+    int moved = 0;
+    QVariantList dropped = sets;
+    if (images)
+        for (const QString &file : files) {
+            const QString path = canonical(QUrl(file).toLocalFile());
+            // A version goes with its background.
+            if (!QFileInfo(path).isFile())
+                continue;
+            const QVariantMap result = deleteBackground(file);
+            if (result.value("ok").toBool()) {
+                moved++;
+                dropped += result.value("sets").toList();
+            }
+        }
+    return {{"ok", true},
+            {"message", images ? tr("Deleted the set %1 and moved %2 to the trash.")
+                                     .arg(name, moved == 1 ? tr("its image") : tr("%1 images").arg(moved))
+                               : tr("Deleted the set %1; its images stay in %2's backgrounds.").arg(name, theme)},
+            {"sets", dropped}};
 }
 
 void DesktopBridge::copyText(const QString &text) const {
