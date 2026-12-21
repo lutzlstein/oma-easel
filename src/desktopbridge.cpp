@@ -629,7 +629,8 @@ bool DesktopBridge::copyAll(const QList<Copy> &copies, QString *error) const {
     return true;
 }
 
-QVariantMap DesktopBridge::saveSet(const QString &theme, const QString &name, const QVariantList &assignments) {
+QVariantMap DesktopBridge::saveSet(const QString &theme, const QString &name, const QVariantList &assignments,
+                                   const QString &main) {
     auto failed = [](const QString &message) { return QVariantMap{{"ok", false}, {"message", message}}; };
     if (themeFolder(theme).isEmpty())
         return failed(tr("%1 is not an installed Omarchy theme. Nothing was saved.").arg(theme));
@@ -672,7 +673,9 @@ QVariantMap DesktopBridge::saveSet(const QString &theme, const QString &name, co
         if (!files.contains(displays.value(monitor.name).toString()))
             files << displays.value(monitor.name).toString();
     }
-    const QVariantMap set{{"name", name}, {"theme", theme}, {"background", files.first()}, {"displays", displays}};
+    QVariantMap set{{"name", name}, {"theme", theme}, {"background", files.first()}, {"displays", displays}};
+    if (displays.contains(main))
+        set.insert("main", displays.value(main));
 
     QJsonArray records;
     QFile store(m_paths.data + "/sets.json");

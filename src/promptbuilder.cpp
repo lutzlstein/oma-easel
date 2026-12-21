@@ -8,6 +8,10 @@ QString PromptBuilder::aspectLabel(const Target &target) {
     return target.ratio();
 }
 
+// The theme's palette, the scene and the frame: the end of every prompt.
+static void finish(QStringList &parts, const QString &scene, const QMap<QString, QString> &colors,
+                   const Target &target);
+
 QString PromptBuilder::build(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
                              const Target &target, const QString &change, bool recompose) {
     QStringList parts;
@@ -31,7 +35,26 @@ QString PromptBuilder::build(const QString &scene, const QMap<QString, QString> 
         parts << QString("The %1 attached images are style references only: do not edit or copy them. Match "
                          "their shared medium, brushwork, lighting, and mood in a new composition.")
                      .arg(referenceCount);
+    finish(parts, scene, colors, target);
+    return parts.join("\n\n");
+}
 
+QString PromptBuilder::buildCompanion(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
+                                      const Target &target) {
+    QStringList parts;
+    parts << "Create one new desktop wallpaper.";
+    parts << QString("The first attached image is the main wallpaper of a matching set, made for a screen of another "
+                     "shape. Paint its companion for a %1 screen: match its medium, brushwork, palette, lighting, and "
+                     "mood so the two read as one set, and paint the scene described below. Do not crop, stretch, "
+                     "or pad the main wallpaper.")
+                 .arg(target.portrait() ? "tall portrait" : "wide landscape") +
+             (referenceCount > 1 ? QString(" Any other attached images are style references only.") : QString());
+    finish(parts, scene, colors, target);
+    return parts.join("\n\n");
+}
+
+static void finish(QStringList &parts, const QString &scene, const QMap<QString, QString> &colors,
+                   const Target &target) {
     // The colors that decide whether a wallpaper sits well under the theme:
     // the base, the text, the accent, then the hues the theme leans on.
     QStringList palette;
@@ -48,8 +71,7 @@ QString PromptBuilder::build(const QString &scene, const QMap<QString, QString> 
     const QString shape = aspect > 1.1 ? "Wide landscape" : aspect < 0.9 ? "Tall portrait" : "Square";
     parts << QString("%1 composition at %2 (%3x%4), filling the whole frame. No text, no "
                      "lettering, no watermark, no signature, no border.")
-                 .arg(shape, aspectLabel(target))
+                 .arg(shape, PromptBuilder::aspectLabel(target))
                  .arg(target.width)
                  .arg(target.height);
-    return parts.join("\n\n");
 }
