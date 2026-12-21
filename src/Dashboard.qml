@@ -1842,8 +1842,15 @@ ApplicationWindow {
                     font.pixelSize: 27
                     visible: win.width > 550
                 }
+                Txt {
+                    text: "Theme"
+                    color: subtle
+                    Layout.leftMargin: 6
+                    visible: win.width > 640
+                }
                 Pick {
                     id: themePick
+                    Accessible.name: "Theme"
                     model: themes.map(t => t.replace(/-/g, " "))
                     currentIndex: themeIndex
                     Layout.preferredWidth: 205
