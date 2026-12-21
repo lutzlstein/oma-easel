@@ -6,7 +6,7 @@ New backgrounds go into `~/.config/omarchy/backgrounds/<theme>/`, where Omarchy 
 
 ![The Oma Easel dashboard in the Jade Horse theme, showing a 21:9 ultrawide and a rotated 9:16 monitor side by side, the Create panel on the left, and the background library below](docs/dashboard-2026-12.webp)
 
-Make candidates for each of your screens at once, keep the ones you like, and choose what every monitor shows. A 9:16 monitor gets its own composition of a scene, not a crop of the ultrawide one.
+Make candidates for any of your screens, keep the ones you like, and choose what every monitor shows. A 9:16 monitor gets its own composition of a scene, not a crop of the ultrawide one.
 
 > Early days.
 
@@ -68,10 +68,10 @@ The images are MIT licensed with their themes.
 
 1. Load a theme: its `colors.toml` and every background it has.
 2. Pick existing backgrounds as style references and describe a scene.
-3. Oma Easel builds the full prompt (references, theme palette, your screens' shape) and generates 1–6 candidates in parallel.
+3. Oma Easel builds the full prompt (references, theme palette, your screens' shape) and generates 1–4 candidates in parallel (up to 6 from the command line).
 4. Stage the ones you like on your displays, preview them on the desktop, and Apply or Save set. Artwork that isn't one of the theme's backgrounds yet becomes a lossless master in `~/.local/share/oma-easel/<theme>/` with a JSON sidecar describing how it was made, and an export (Lanczos-scaled, WebP quality 85 by default) in the theme's user backgrounds.
 
-Every candidate is kept for good in the artwork library, `~/.local/share/oma-easel/artwork/<theme>/<batch>/`, beside a `batch.json` that records the prompt, references, lineage and the theme's palette at the time. Batches from older versions are moved there from `~/.cache/oma-easel` on first launch. Generated and imported artwork can be moved to the trash from the window; theme originals can't.
+Every candidate is kept for good in the artwork library, `~/.local/share/oma-easel/artwork/<theme>/<batch>/`, beside a `batch.json` that records the prompt, references, lineage and the theme's palette at the time. Batches from older versions are moved there from `~/.cache/oma-easel` on first launch. Generated and imported artwork can be moved to the trash from the window, and backgrounds Oma Easel added to a theme after a confirmation; the backgrounds a theme ships with are locked.
 
 ## Backends
 
@@ -85,6 +85,8 @@ Every candidate is kept for good in the artwork library, `~/.local/share/oma-eas
 ## Window
 
 `oma-easel` (or `oma-easel open [theme]`) opens the dashboard: your displays as they are arranged, a library of every theme background and every image Oma Easel made or imported, and a panel to Create, Remix or make a Companion for one display. The theme picker chooses the creative theme; it does not change the desktop until you Apply.
+
+The **Background Library** (Ctrl+B to show or hide it) has tabs for the Theme, Stars, saved Sets, All themes, Generated and Imports. On the Theme tab, the theme's own backgrounds are under Original, the ones added to it under Saved, and everything else under Drafts by age; drafts that aren't in use are faded as suggestions to clear out.
 
 Generate with Ctrl+Enter. Results appear as they finish, earlier batches keep running, and the queue (Ctrl+J) shows what's running for which theme. The Compare tab (Alt+C) shows the latest batch, with a wipe and zoom between its results. Pick one and stage it on a display (Alt+Enter, or drag it onto the display). **Preview** (Ctrl+P) shows the staged set on the real desktop with a Previewing bar until you Revert (Ctrl+R) or Apply; closing the window or a system theme change also ends it, and a preview cut short by a crash is undone at the next launch. **Apply** exports library artwork into the theme and switches to that theme if needed. **Save set** adds the set to the theme's backgrounds so its cycle shows it.
 
@@ -122,7 +124,7 @@ oma-easel keep ~/.local/share/oma-easel/artwork/kanagawa/<batch>/candidate-2.png
 
 Oma Easel reads `hyprctl monitors` and groups your monitors by shape: monitors within 15% of each other's aspect share one, so 16:9 and 16:10 screens are made for together while a 21:9 ultrawide and a rotated 9:16 monitor each get their own. Each shape is sized to fill its monitors without upscaling.
 
-With more than one shape, the generate bar shows a button per screen. Every shape that's on gets its own grid of candidates, composed for that shape rather than cropped from another. Turn a shape off to generate only for the others.
+In the window, **Output** picks the display to generate for, and its candidates are composed for that display's shape rather than cropped from another. From the command line, `--shape` picks the shape.
 
 The largest monitor's shape is the main one: its candidates are kept as backgrounds. A candidate for another shape is kept as a *version* of a background, under the same name in a folder named for the shape:
 
@@ -145,19 +147,13 @@ A saved screen joins a connected monitor's shape when it is close enough, which 
 
 Oma Easel pairs a version with the background its companion batch was made from, or with the one main image kept from the same batch. Otherwise it asks which background it belongs to. Keeping a newer version replaces the old one, and removing a background takes its versions with it.
 
-**Backgrounds** (`M` or `H`) opens a separate window containing only images from the loaded theme's generation and import history. Select an image to stage a background and its known companions. Each display shows its proposed image, shape, and current background. Companion cards identify the background they belong to; generated companion batches and saved versions retain their links across sessions.
+In the window, each display keeps its own staged image, so a 21:9 background and its 9:16 companion go to their own monitors with one Preview or Apply.
 
-If several unsaved companions fit the same display, the window leaves that choice empty. Click **Choose** on the display, then select a history image to pair with the main background. **Use main image** explicitly fills that display with a crop of the main image. Displays with the same shape share one choice, matching the renderer's version folders.
-
-**Apply to all displays** saves the main image and its companions under the same background name in the desktop theme, clears temporary preview overrides, and asks the renderer to reload them. It checks what each display actually shows before reporting success. Different images require the Oma Easel per-screen renderer; without it, a single image can still be applied across all displays. The window retains **Open batch** and **Reference** actions for working with earlier images.
-
-**Companion** (`O`) takes one candidate and paints the same scene again for each of your other shapes, using it as the reference. That gives a matched pair, where two separate grids from one prompt would drift apart.
-
-Any of the theme's backgrounds can have a companion too: hover it in the reference strip and click **companion**. An image that already fits one of your screens is only recomposed for the others, so a 21:9 background gets just a 9:16 version on a 21:9 + 9:16 setup. The new versions pair with that background automatically, stock backgrounds included. Versions are always saved in your user backgrounds, never in the theme's own folder.
+**Companion** (Ctrl+3, or Companion under a staged display) starts from one image and paints it again for the display chosen under Output: the same scene recomposed, an extended scene, another view, or a complementary piece. That gives a matched pair, where two separate batches from one prompt would drift apart. Any background can have a companion, stock backgrounds included, and versions are always saved in your user backgrounds, never in the theme's own folder.
 
 Omarchy's background cycle reads only the top folder, so versions never appear in it as backgrounds of their own.
 
-Omarchy's own background renderer shows one image on every screen. The [companion plugin](plugin/README.md) includes a renderer that takes its place and shows each screen the version closest to its shape; [`contrib/`](contrib/README.md) has the same change as a patch to Omarchy's renderer. With it, previewing a version shows it on its own monitor beside the background it pairs with, and keeping it sets that background, so each screen shows its own shape of the pair. Without it, a version is previewed on every screen, and keeping it puts your current background back.
+Omarchy's own background renderer shows one image on every screen. Oma Easel comes with a renderer, part of the [Oma Easel plugin](plugin/README.md), that takes its place and shows each screen the version closest to its shape; the app installs, updates and enables it when it starts. [`contrib/`](contrib/README.md) has the same change as a patch to Omarchy's renderer. With it, previews and Apply show each monitor its own image. If the renderer can't start, the window says so, and every screen shows the same image.
 
 ## Install
 
@@ -179,9 +175,7 @@ bin/install
 
 To generate, either sign in to Codex once with `codex login` (it uses your ChatGPT plan, no API key needed), or add an OpenAI or Gemini API key in **Settings** (Ctrl+,). See [Backends](#backends).
 
-Recommended with more than one monitor: the [Oma Easel plugin](plugin/README.md) adds a bar widget that opens Oma Easel and shows what's generating, and a background renderer that shows each monitor its own image.
-
-Follow the [plugin installation instructions](plugin/README.md#install) to use the version in this checkout or install from the standalone repository.
+The app installs the [Oma Easel plugin](plugin/README.md) into the Omarchy shell when it starts and keeps it current and enabled: a bar widget that opens Oma Easel and shows what's generating, and the background renderer that shows each monitor its own image. Its [installation instructions](plugin/README.md#install) cover installing it by hand.
 
 While it's open, the app writes `$XDG_RUNTIME_DIR/oma-easel/status.json` (its pid, the theme, and how many images are generating) for the widget to read.
 
@@ -194,7 +188,7 @@ plugin/tests/run  # plugin manifest and demo checks
 bin/install    # build the package locally and install it (asks for your password)
 ```
 
-Needs `qt6-base`, `qt6-declarative`, `imagemagick`, and optionally `codex`.
+Needs `qt6-base`, `qt6-declarative`, `qt6-wayland`, `imagemagick`, `libsecret`, `xdg-desktop-portal` and Hyprland, and optionally `codex`.
 
 ## Support
 
