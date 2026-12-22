@@ -1815,6 +1815,8 @@ private slots:
         const int wide = window->property("target").toInt();
         QCOMPARE(screens.at(wide).toMap().value("name").toString(), QString("DP-3"));
         QCOMPARE(output->property("currentIndex").toInt(), 2);
+        // Step 1 until options are made for the main.
+        QCOMPARE(window->property("companionStep").toInt(), 1);
 
         // The first generation makes the main's candidates.
         window->findChild<QObject *>("sceneField")->setProperty("text", "green hills");
@@ -1826,7 +1828,17 @@ private slots:
         const int main = window->property("results").toList().at(1).toInt();
 
         // Chosen, the main leaves a prompt for the tall screen, from its scene.
-        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        // Step 2: each option has its own "Make main", clicked on the tile.
+        QCOMPARE(window->property("companionStep").toInt(), 2);
+        QQuickItem *makeMain = nullptr;
+        QTRY_VERIFY((makeMain = findItem(quick->contentItem(), "use-as-main-1")) && makeMain->isVisible()
+                    && makeMain->width() > 0);
+        QTest::qWait(50);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          makeMain->mapToScene(QPointF(makeMain->width() / 2, makeMain->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("companionStep").toInt(), 3);
+        QVERIFY(findItem(quick->contentItem(), "companion-main")->isVisible());
+        QVERIFY(!findItem(quick->contentItem(), "sceneField")->isVisible());
         QVariantMap flow = window->property("companionFlow").toMap();
         QCOMPARE(flow.value("stage").toString(), QString("prompts"));
         const QVariantList companionSlots = flow.value("slots").toList();
