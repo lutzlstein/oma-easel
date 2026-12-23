@@ -80,6 +80,7 @@ void Studio::writeStatus() const {
         total += item.toMap().value("total").toInt();
     }
     const QJsonObject status{{"pid", QCoreApplication::applicationPid()},
+                             {"app", QCoreApplication::applicationFilePath()},
                              {"theme", m_theme.slug},
                              {"generating", pending},
                              {"total", total},
