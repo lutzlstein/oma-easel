@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Copy plugin/ as it is at <ref> into a checkout of lutzlstein/oma-easel-plugin,
+# the repository `omarchy plugin add` installs from. It changes files only;
+# .github/workflows/sync-plugin.yml commits and pushes them after each release.
+#
+# The plugin repository keeps its own version of the paths in `own`, and its own
+# "## Install" section in README.md. Everything else there is replaced.
+set -euo pipefail
+
+own=(.github .omarchy-workbench.json preview.png)
+unpublished=(preview.svg)
+
+[ $# -eq 2 ] || { echo "Usage: bin/sync-plugin <ref> <plugin checkout>" >&2; exit 2; }
+ref=$1
+dest=$(cd "$2" && pwd)
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+fail() { echo "sync-plugin: $*" >&2; exit 1; }
+
+[ "$(git -C "$dest" rev-parse --show-toplevel)" = "$dest" ] || fail "$dest is not the top of a git checkout"
+[ "$dest" != "$root" ] || fail "$dest is the app's own repository"
+[ -z "$(git -C "$dest" status --porcelain)" ] || fail "$dest has uncommitted changes"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+git -C "$root" archive "$ref" plugin | tar -x -C "$work"
+src=$work/plugin
+[ -f "$src/manifest.json" ] || fail "$ref has no plugin/manifest.json"
+[ -z "$(find "$src" -type l)" ] || fail "plugin/ has symlinks, which the marketplace doesn't take"
+
+for path in "${unpublished[@]}"; do rm -rf "${src:?}/$path"; done
+for path in "${own[@]}"; do
+  [ ! -e "$src/$path" ] || fail "plugin/$path would replace the plugin repository's own $path"
+done
+
+for readme in "$src/README.md" "$dest/README.md"; do
+  [ "$(grep -c '^## Install$' "$readme")" = 1 ] || fail "$readme needs exactly one '## Install' section"
+done
+awk '
+  /^## / { install = ($0 == "## Install") }
+  FNR == NR { if (install) section = section $0 "\n"; next }
+  /^## Install$/ { printf "%s", section }
+  !install
+' "$dest/README.md" "$src/README.md" > "$work/README.md"
+cat "$work/README.md" > "$src/README.md"
+
+keep=()
+for path in "${own[@]}"; do keep+=(":(exclude)$path"); done
+git -C "$dest" rm -rq -- . "${keep[@]}"
+cp -R "$src/." "$dest/"
