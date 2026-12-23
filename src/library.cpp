@@ -1,4 +1,5 @@
 #include "library.h"
+#include "ownership.h"
 
 #include <QDateTime>
 #include <QDir>
@@ -257,15 +258,6 @@ QString variantFile(const QString &directory, const QString &base) {
     return {};
 }
 
-bool trash(const QString &path, QString *error) {
-    if (path.isEmpty() || !QFileInfo::exists(path))
-        return true;
-    if (QFile::moveToTrash(path) || QFile::remove(path))
-        return true;
-    if (error)
-        *error = "Could not move " + path + " to the trash.";
-    return false;
-}
 }
 
 QStringList Library::variantsOf(const ThemeInfo &theme, const QString &background) {
@@ -291,6 +283,7 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
 
     const QJsonObject batch = readBatch(QFileInfo(candidate).absolutePath());
     const bool variant = !variantOf.isEmpty();
+    Ownership ownership(m_paths.data);
     const QString shapeFolder = variant ? "/" + target.key() : QString();
     const QString masterDirectory = m_paths.data + "/" + theme.slug + shapeFolder;
     const QString exportDirectory = theme.userBackgroundDirectory + shapeFolder;
@@ -302,9 +295,11 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
         // A version takes its background's name; an earlier version for the
         // same shape goes to the trash.
         base = QFileInfo(variantOf).completeBaseName();
+        // Only an earlier version Oma Easel made; a file of the user's by
+        // that name stops the keep instead.
         for (const QString &old : {variantFile(exportDirectory, base), masterDirectory + "/" + base + ".png",
                                    masterDirectory + "/" + base + ".json"})
-            if (!trash(old, error))
+            if (!ownership.trash(old, error))
                 return std::nullopt;
     } else {
         // Numbers continue after both the theme's backgrounds and earlier
@@ -338,6 +333,7 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
         if (!convert.waitForFinished(120000) || convert.exitCode() != 0)
             return failWith("Could not convert " + candidate + " to PNG.");
     }
+    ownership.claim(kept.master);
 
     QJsonObject sidecar = batch;
     sidecar.insert("theme", theme.slug);
@@ -348,13 +344,14 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
     if (variant)
         sidecar.insert("variantOf", variantOf);
     if (!writeJson(kept.sidecar, sidecar)) {
-        QFile::remove(kept.master);
+        ownership.remove(kept.master, nullptr);
         return failWith("Could not write " + kept.sidecar);
     }
+    ownership.claim(kept.sidecar);
 
     if (!exportImage(kept.master, kept.exported, target, options, error)) {
-        QFile::remove(kept.master);
-        QFile::remove(kept.sidecar);
+        ownership.remove(kept.master, nullptr);
+        ownership.remove(kept.sidecar, nullptr);
         return std::nullopt;
     }
 
@@ -363,12 +360,16 @@ std::optional<Library::Kept> Library::keep(const QString &candidate, const Theme
     if (!options.extraFolder.isEmpty()) {
         const QString folder = options.extraFolder + shapeFolder;
         const QString copy = folder + "/" + QFileInfo(kept.exported).fileName();
-        if (variant)
-            QFile::remove(variantFile(folder, base));
-        if (QDir().mkpath(folder) && !QFileInfo::exists(copy) && QFile::copy(kept.exported, copy))
+        // An earlier copy of this version goes only if Oma Easel made it.
+        QString why;
+        if (variant && !variantFile(folder, base).isEmpty())
+            ownership.trash(variantFile(folder, base), &why);
+        if (QDir().mkpath(folder) && !QFileInfo::exists(copy) && QFile::copy(kept.exported, copy)) {
             kept.extraCopy = copy;
-        else if (error)
-            *error = "Kept, but could not copy it to " + folder;
+            ownership.claim(copy);
+        } else if (error) {
+            *error = "Kept, but could not copy it to " + folder + (why.isEmpty() ? QString() : ": " + why);
+        }
     }
     // A name given to the candidate follows it into the theme.
     if (!variant) {
@@ -387,6 +388,12 @@ bool Library::exportImage(const QString &source, const QString &destination, con
                           const ExportOptions &options, QString *error) const {
     const QString size = QString("%1x%2").arg(target.width).arg(target.height);
     const QString partial = destination + ".partial";
+    // ImageMagick would write over whatever is there.
+    if (QFileInfo::exists(partial) || QFileInfo(partial).isSymLink()) {
+        if (error)
+            *error = partial + " is in the way; move it and try again.";
+        return false;
+    }
     QProcess process;
     process.setProcessChannelMode(QProcess::MergedChannels);
     QStringList arguments{source, "-filter", "Lanczos", "-resize", size + "^", "-gravity", "center", "-extent", size};
@@ -411,13 +418,22 @@ bool Library::exportImage(const QString &source, const QString &destination, con
             *error = "ImageMagick failed: " + QString::fromUtf8(process.readAll()).trimmed();
         return false;
     }
-    QFile::remove(destination);
+    // Never over a file that isn't Oma Easel's.
+    Ownership ownership(m_paths.data);
+    QString why;
+    if (!ownership.mayWrite(destination, &why) || !ownership.remove(destination, &why)) {
+        QFile::remove(partial);
+        if (error)
+            *error = why;
+        return false;
+    }
     if (!QFile::rename(partial, destination)) {
         QFile::remove(partial);
         if (error)
             *error = "Could not move the export to " + destination;
         return false;
     }
+    ownership.claim(destination);
     return true;
 }
 
@@ -447,15 +463,24 @@ bool Library::remove(const QString &exported, const QString &themeSlug, QString 
     const QString master = added.value(exported);
     const QString base = QFileInfo(master).completeBaseName();
     const QString masters = QFileInfo(master).absolutePath();
+    Ownership ownership(m_paths.data);
+    // The background itself must be Oma Easel's, as made.
+    if (!ownership.owns(exported, error))
+        return false;
     QStringList paths{exported, master, masters + "/" + base + ".json"};
-    // Its versions for other screen shapes go with it.
+    // Its versions for other screen shapes go with it, those Oma Easel
+    // made; a file of the user's that shares the name stays.
     const QString exports = QFileInfo(exported).absolutePath();
+    QStringList versions;
     for (const QString &folder : QDir(exports).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-        paths << variantFile(exports + "/" + folder, base) << masters + "/" + folder + "/" + base + ".png"
-              << masters + "/" + folder + "/" + base + ".json";
+        versions << variantFile(exports + "/" + folder, base) << masters + "/" + folder + "/" + base + ".png"
+                 << masters + "/" + folder + "/" + base + ".json";
     for (const QString &path : paths)
-        if (!trash(path, error))
+        if (!ownership.trash(path, error))
             return false;
+    for (const QString &path : versions)
+        if (!path.isEmpty() && QFileInfo::exists(path) && ownership.owns(path))
+            ownership.trash(path, nullptr);
     return true;
 }
 

@@ -86,7 +86,10 @@ public:
     // each other shape, so the theme's background cycle shows the whole set.
     // Returns {ok, message, set, files}; the set is also recorded for the
     // next start.
-    Q_INVOKABLE QVariantMap saveSet(const QString &theme, const QString &name, const QVariantList &assignments);
+    // `main`, when given, names the display showing the set's main image
+    // (a companion set's): the record keeps it as "main".
+    Q_INVOKABLE QVariantMap saveSet(const QString &theme, const QString &name, const QVariantList &assignments,
+                                    const QString &main = {});
     // Shows `assignments` on the desktop until revert() or apply(). Nothing
     // is copied into any theme. Finishes with previewFinished.
     Q_INVOKABLE void preview(const QVariantList &assignments);
@@ -94,6 +97,9 @@ public:
     Q_INVOKABLE void revert();
     // Moves generated or imported artwork to the trash; anything else is
     // refused. Returns {ok, message}.
+    // Whether Oma Easel made `image` and it is unchanged: only then may it
+    // delete or rename it.
+    Q_INVOKABLE bool owns(const QString &image) const;
     Q_INVOKABLE QVariantMap trash(const QString &image);
     // Moves a background that was added to a theme (not one it shipped
     // with) to the trash: an Oma Easel export with its master, record and

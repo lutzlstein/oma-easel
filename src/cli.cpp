@@ -17,6 +17,7 @@
 #include "codexgenerator.h"
 #include "settings.h"
 #include "library.h"
+#include "ownership.h"
 #include "promptbuilder.h"
 #include "screens.h"
 #include "themelibrary.h"
@@ -342,6 +343,7 @@ int generate(const QStringList &arguments, const Paths &paths) {
             return failure(error);
         const QString output = Library::candidatePath(batch, i);
         QObject::connect(job.get(), &Generator::finished, &loop, [&, i](const QString &path) {
+            Ownership(paths.data).claim(path);
             candidates.append(QJsonObject{{"index", i + 1}, {"path", path}});
             progress << "  candidate " << i + 1 << ": " << path << Qt::endl;
             if (--remaining == 0)
@@ -452,6 +454,7 @@ int import(const QStringList &arguments, const Paths &paths) {
     const QStringList candidates = Library::importInto(batch, files, &error);
     if (candidates.isEmpty())
         return failure(error);
+    Ownership(paths.data).claim(candidates);
     if (parser.isSet("json"))
         printJson(QJsonObject{{"theme", info->slug}, {"batch", batch}, {"candidates", QJsonArray::fromStringList(candidates)}});
     else

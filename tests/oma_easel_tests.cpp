@@ -5,8 +5,10 @@
 #include <QImageReader>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJSValue>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -19,12 +21,14 @@
 #include "keystore.h"
 #include "settings.h"
 #include "codexgenerator.h"
+#include "colormatch.h"
 #include "desktopbridge.h"
 #include "library.h"
 #include "promptbuilder.h"
 #include "rendererplugin.h"
 #include "screens.h"
 #include "thumbnails.h"
+#include "ownership.h"
 #include "studio.h"
 #include "themelibrary.h"
 
@@ -199,6 +203,24 @@ private slots:
         const QString companion = PromptBuilder::build("harbor", {}, 1, portrait, "ignored", true);
         QVERIFY(companion.contains("Paint the same scene again for a tall portrait screen"));
         QVERIFY(!companion.contains("ignored"));
+        // A companion in a set paints its own scene to match the main.
+        const QString matched = PromptBuilder::buildCompanion("a lighthouse", {"#16242d", "#8bc9eb"}, "dark, cool, muted blue", 1, portrait);
+        QVERIFY(matched.contains("main wallpaper of a matching set"));
+        QVERIFY(matched.contains("companion for a tall portrait screen"));
+        QVERIFY(matched.contains("Scene: a lighthouse"));
+        QVERIFY(matched.contains("(1440x2560)"));
+        QVERIFY(matched.contains("composed again for this frame"));
+        // Its colors are the main's, not the theme's.
+        QVERIFY(matched.contains("main wallpaper's exact colors"));
+        QVERIFY(matched.contains("overall tone is dark, cool, muted blue"));
+        QVERIFY(matched.contains("#16242d, #8bc9eb"));
+        QVERIFY(!matched.contains("theme colors"));
+        // The Companion panel's relationships say how it relates to the main.
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "extend").contains("beyond its edges"));
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "view").contains("another viewpoint"));
+        const QString complement = PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "complement");
+        QVERIFY(complement.contains("complements the main wallpaper"));
+        QVERIFY(!complement.contains("composed again"));
     }
 
     void generatesForEachShapeAndKeepsVersions()
@@ -1044,6 +1066,7 @@ private slots:
         RendererPlugin::Options options;
         options.bundled = bundled;
         options.installed = installed;
+        options.data = dir.filePath("data");
         options.commands = {dir.filePath("omarchy"), dir.filePath("omarchy-shell")};
         auto calls = [&] {
             QFile file(log);
@@ -1261,7 +1284,11 @@ private slots:
         QVERIFY2(kept, qPrintable(error));
         QCOMPARE(QFileInfo(kept->exported).fileName(), QString("2-golden-canyons-dusk.webp"));
         QCOMPARE(library.nameOf(kept->exported), QString("Golden Canyons at Dusk"));
+        // A version Save set copied in, and a file of the user's that shares
+        // the name in another shape's folder.
         write(paths.userBackgrounds + "/nord/9x16/2-golden-canyons-dusk.png", "x");
+        Ownership(paths.data).claim(paths.userBackgrounds + "/nord/9x16/2-golden-canyons-dusk.png");
+        write(paths.userBackgrounds + "/nord/4x3/2-golden-canyons-dusk.png", "mine");
         write(paths.data + "/sets.json", "[{\"background\": \"" + QUrl::fromLocalFile(QFileInfo(kept->exported).canonicalFilePath()).toString().toUtf8() + "\"}]");
 
         // A theme background is renamed on disk with its version and master.
@@ -1273,6 +1300,9 @@ private slots:
         QVERIFY(QFileInfo::exists(renamed));
         QVERIFY(!QFileInfo::exists(exported));
         QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9x16/2-canyon-morning.png"));
+        // The user's file keeps its name.
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/2-golden-canyons-dusk.png"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/2-canyon-morning.png"));
         QVERIFY(QFileInfo::exists(paths.data + "/nord/2-canyon-morning.png"));
         QFile record(paths.data + "/nord/2-canyon-morning.json");
         QVERIFY(record.open(QIODevice::ReadOnly));
@@ -1306,6 +1336,7 @@ private slots:
         QString error;
         const QString earlier = Library(paths).createBatch("nord", {{"scene", "Misty harbor"}, {"backend", "codex"}}, &error);
         QVERIFY(image.save(Library::candidatePath(earlier, 0)));
+        Ownership(paths.data).claim(Library::candidatePath(earlier, 0));
 
         Studio::Options options;
         options.detectBackends = false;
@@ -1578,6 +1609,8 @@ private slots:
         const QString added = paths.userBackgrounds + "/nord/2-dune.png";
         QVERIFY(image.save(shipped));
         QVERIFY(image.save(added));
+        // Copied in by Oma Easel (Save set), so it may go.
+        Ownership(paths.data).claim(added);
         const QString url = QUrl::fromLocalFile(QFileInfo(added).canonicalFilePath()).toString();
         auto saveSets = [&] {
             QJsonArray records;
@@ -1615,13 +1648,465 @@ private slots:
         // A background shipped with the theme is never deleted.
         QVERIFY(!desktop.deleteBackground(QUrl::fromLocalFile(shipped).toString()).value("ok").toBool());
         QVERIFY(QFileInfo::exists(shipped));
-        // Deleting a background drops the sets that show it.
+        // A file the user put there by hand stays, and so do its sets.
         QVERIFY(image.save(added));
+        saveSets();
+        result = desktop.deleteSet("nord", "Dune", true);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{"Other"});
+        result = desktop.deleteBackground(url);
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(result.value("message").toString().contains("wasn't made by Oma Easel"));
+        QVERIFY(QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{"Other"});
+        // Deleting a background drops the sets that show it.
+        Ownership(paths.data).claim(added);
         saveSets();
         result = desktop.deleteBackground(url);
         QVERIFY(result.value("ok").toBool());
         QVERIFY(!QFileInfo::exists(added));
         QCOMPARE(setNames(), QStringList{});
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The bug: the active theme's backgrounds were listed from Omarchy's copy
+    // of it in the state folder, which the next theme replaces; after a
+    // switch they were all "missing", and the theme showed 0 images.
+    void activeThemeBackgroundsOutliveASwitch()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        const QString state = QFileInfo(paths.currentThemeName).absolutePath();
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        for (const QString &theme : {"lumon", "nord"}) {
+            write(paths.stockThemes + "/" + theme + "/colors.toml", "accent = \"#81a1c1\"\n");
+            QDir().mkpath(paths.stockThemes + "/" + theme + "/backgrounds");
+            for (const QString &name : {"01-a.png", "02-b.png"})
+                QVERIFY(image.save(paths.stockThemes + "/" + theme + "/backgrounds/" + theme + "-" + name));
+        }
+        // What omarchy-theme-set leaves: a copy of the theme and a link to
+        // one of its backgrounds.
+        auto setTheme = [&](const QString &theme) {
+            QDir(state + "/theme").removeRecursively();
+            QDir().mkpath(state + "/theme/backgrounds");
+            QFile::copy(paths.stockThemes + "/" + theme + "/colors.toml", state + "/theme/colors.toml");
+            for (const QString &name : QDir(paths.stockThemes + "/" + theme + "/backgrounds").entryList(QDir::Files))
+                QFile::copy(paths.stockThemes + "/" + theme + "/backgrounds/" + name, state + "/theme/backgrounds/" + name);
+            QFile::remove(state + "/background");
+            QFile::link(state + "/theme/backgrounds/" + theme + "-01-a.png", state + "/background");
+            write(paths.currentThemeName, theme.toUtf8() + "\n");
+        };
+        setTheme("lumon");
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+        const QStringList images = data.value("images").toStringList();
+        const QStringList origins = data.value("origins").toStringList();
+        QStringList lumon;
+        for (int i = 0; i < images.size(); ++i)
+            if (origins.at(i) == "lumon")
+                lumon << QUrl(images.at(i)).toLocalFile();
+        QCOMPARE(lumon.size(), 2);
+        for (const QString &path : lumon)
+            QVERIFY2(path.startsWith(QFileInfo(paths.stockThemes).canonicalFilePath() + "/lumon/backgrounds/"), qPrintable(path));
+
+        // Switching theme replaces the copy; lumon's images are all still there.
+        setTheme("nord");
+        for (const QString &path : lumon)
+            QVERIFY2(QFileInfo(path).isFile(), qPrintable(path));
+        QVERIFY(QFileInfo(paths.stockThemes + "/lumon/backgrounds/lumon-01-a.png").isFile());
+    }
+
+    // Oma Easel touches only files on its list, as they were made.
+    void onlyFilesOmaEaselMadeCanGo()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const QString data = dir.filePath("data");
+        const QString folder = dir.filePath("backgrounds");
+        QDir().mkpath(folder);
+        Ownership ownership(data);
+        auto file = [&](const QString &name, const QByteArray &bytes = "x") {
+            write(folder + "/" + name, bytes);
+            return folder + "/" + name;
+        };
+        const QString mine = file("mine.png"), made = file("made.png");
+        ownership.claim(made);
+        QString why;
+
+        // Not on the list: every operation refuses and the file stays.
+        QVERIFY(!ownership.owns(mine, &why));
+        QVERIFY(why.contains("wasn't made by Oma Easel"));
+        QVERIFY(!ownership.trash(mine, &why));
+        QVERIFY(!ownership.remove(mine, &why));
+        QVERIFY(!ownership.rename(mine, folder + "/moved.png", &why));
+        QVERIFY(!ownership.mayWrite(mine, &why));
+        QVERIFY(QFileInfo::exists(mine) && !QFileInfo::exists(folder + "/moved.png"));
+        // A file of the user's is never replaced by a rename either.
+        QVERIFY(!ownership.rename(made, mine, &why));
+        QCOMPARE(QFile(mine).size(), qint64(1));
+        QVERIFY(QFileInfo::exists(made));
+
+        // A symlink to someone else's file, or a path that climbs out with
+        // "..", is judged by the file it reaches.
+        const QString outside = dir.filePath("elsewhere.png");
+        write(outside, "theirs");
+        QVERIFY(QFile::link(outside, folder + "/link.png"));
+        ownership.claim(folder + "/link.png");  // claims what it points at
+        write(outside, "theirs, edited");       // then the user changes it
+        QVERIFY(!ownership.trash(folder + "/link.png", &why));
+        QVERIFY(why.contains("changed"));
+        QVERIFY(QFileInfo::exists(outside));
+        const QString other = dir.filePath("other.png");
+        write(other, "theirs");
+        QVERIFY(QFile::link(other, folder + "/sneaky.png"));
+        QVERIFY(!ownership.trash(folder + "/sneaky.png", &why));
+        QVERIFY(!ownership.trash(folder + "/../other.png", &why));
+        QVERIFY(QFileInfo::exists(other));
+        // A symlink planted where Oma Easel would write is not written through.
+        QVERIFY(!ownership.mayWrite(folder + "/sneaky.png", &why));
+
+        // Changed since Oma Easel made it: the user's now.
+        const QString edited = file("edited.png");
+        ownership.claim(edited);
+        QTest::qWait(20);
+        write(edited, "edited by hand");
+        QVERIFY(!ownership.owns(edited, &why));
+        QVERIFY(!ownership.trash(edited, &why));
+        QVERIFY(QFileInfo::exists(edited));
+
+        // What Oma Easel made can be renamed and deleted.
+        QVERIFY(ownership.owns(made));
+        QVERIFY(ownership.rename(made, folder + "/renamed.png", &why));
+        QVERIFY(ownership.owns(folder + "/renamed.png"));
+        QVERIFY(!ownership.owns(made));
+        QVERIFY(ownership.trash(folder + "/renamed.png", &why));
+        QVERIFY(!QFileInfo::exists(folder + "/renamed.png"));
+        const QString scratch = file("scratch.png");
+        ownership.claim(scratch);
+        QVERIFY(ownership.remove(scratch, &why));
+        QVERIFY(!QFileInfo::exists(scratch));
+        // Gone from the list too: a new file by that name is the user's.
+        write(scratch, "x");
+        QVERIFY(!ownership.owns(scratch));
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The app's own deletes go through the list: library trash, theme
+    // backgrounds, versions replaced by a new one, and exports.
+    void appDeletesOnlyWhatItMade()
+    {
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("ImageMagick is not installed.");
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const Library library(paths);
+        QString error;
+        auto url = [](const QString &path) { return QUrl::fromLocalFile(QFileInfo(path).canonicalFilePath()).toString(); };
+
+        // A file the user dropped in the artwork folder isn't trashed.
+        const QString batch = library.createBatch("nord", {{"scene", "Fjord"}, {"backend", "codex"}}, &error);
+        QVERIFY(image.save(batch + "/dropped.png"));
+        QVariantMap result = desktop.trash(url(batch + "/dropped.png"));
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(batch + "/dropped.png"));
+        // A candidate Oma Easel generated is.
+        QVERIFY(image.save(Library::candidatePath(batch, 0)));
+        Ownership(paths.data).claim(Library::candidatePath(batch, 0));
+        QVERIFY(desktop.owns(url(Library::candidatePath(batch, 0))));
+        QVERIFY(desktop.trash(url(Library::candidatePath(batch, 0))).value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(Library::candidatePath(batch, 0)));
+
+        // Keeping one claims its master, record and export.
+        QVERIFY(image.save(Library::candidatePath(batch, 1)));
+        Ownership(paths.data).claim(Library::candidatePath(batch, 1));
+        const auto theme = ThemeLibrary(paths).load("nord");
+        const auto kept = library.keep(Library::candidatePath(batch, 1), *theme, Target{120, 50, {}}, "Dune", &error);
+        QVERIFY2(kept, qPrintable(error));
+        for (const QString &path : {kept->master, kept->sidecar, kept->exported})
+            QVERIFY2(Ownership(paths.data).owns(path), qPrintable(path));
+        // A background the user put in the theme's folder can't be deleted.
+        QVERIFY(image.save(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        result = desktop.deleteBackground(url(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        // Nor renamed on disk; only the name Oma Easel shows changes.
+        result = desktop.rename(url(paths.userBackgrounds + "/nord/9-by-hand.png"), "Lovely");
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord/9-lovely.png"));
+
+        // A new version doesn't replace a file of the user's at its path.
+        QDir().mkpath(paths.userBackgrounds + "/nord/9x16");
+        const QString base = QFileInfo(kept->exported).completeBaseName();
+        const QString theirs = paths.userBackgrounds + "/nord/9x16/" + base + ".png";
+        write(theirs, "theirs");
+        QVERIFY(!library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported));
+        QCOMPARE(QFile(theirs).size(), qint64(6));
+        // Without it in the way, the version is made, and a later one
+        // replaces it.
+        QFile::remove(theirs);
+        auto version = library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported);
+        QVERIFY2(version, qPrintable(error));
+        version = library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported);
+        QVERIFY2(version, qPrintable(error));
+        QVERIFY(QFileInfo::exists(version->exported));
+
+        // Exporting never writes over a file that isn't Oma Easel's.
+        const QString foreign = paths.userBackgrounds + "/nord/foreign.webp";
+        write(foreign, "theirs");
+        QVERIFY(!library.exportImage(kept->master, foreign, Target{120, 50, {}}, {}, &error));
+        QCOMPARE(QFile(foreign).size(), qint64(6));
+
+        // Deleting the kept background takes what Oma Easel made with it,
+        // and leaves a file of the user's beside it.
+        QDir().mkpath(paths.userBackgrounds + "/nord/4x3");
+        QVERIFY(image.save(paths.userBackgrounds + "/nord/4x3/" + base + ".png"));
+        result = desktop.deleteBackground(url(kept->exported));
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(!QFileInfo::exists(kept->exported) && !QFileInfo::exists(kept->master) && !QFileInfo::exists(version->exported));
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/" + base + ".png"));
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(QFileInfo::exists(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The renderer's install runs on its own thread while the library
+    // claims its files; neither loses the other's.
+    void claimsFromTwoThreadsAreAllKept()
+    {
+        QTemporaryDir dir;
+        QStringList left, right;
+        for (int i = 0; i < 40; ++i) {
+            left << dir.filePath(QString("l%1.png").arg(i));
+            right << dir.filePath(QString("r%1.png").arg(i));
+            write(left.last(), "x");
+            write(right.last(), "x");
+        }
+        const QString data = dir.filePath("data");
+        QThread *thread = QThread::create([&] {
+            for (const QString &file : right)
+                Ownership(data).claim(file);
+        });
+        thread->start();
+        for (const QString &file : left)
+            Ownership(data).claim(file);
+        thread->wait();
+        delete thread;
+        for (const QString &file : left + right)
+            QVERIFY2(Ownership(data).owns(file), qPrintable(file));
+    }
+
+    // Files from before the list are claimed only where Oma Easel's own
+    // records prove it made them.
+    void olderFilesAreClaimedOnlyWithProof()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        const QString now = QDateTime::currentDateTime().addSecs(-5).toString(Qt::ISODate);
+        // An older generation, with no candidate list, and a candidate made after it.
+        const QString batch = paths.artwork + "/nord/20260101-000000-000";
+        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"backend", "codex"}, {"createdAt", now}}).toJson());
+        write(batch + "/candidate-1.png", "x");
+        write(batch + "/notes.png", "x");
+        // A batch without a generation record proves nothing.
+        const QString loose = paths.artwork + "/nord/20260101-000001-000";
+        write(loose + "/batch.json", "{}");
+        write(loose + "/candidate-1.png", "x");
+        // A kept background's record names its export.
+        write(paths.data + "/nord/2-dune.png", "m");
+        write(paths.userBackgrounds + "/nord/2-dune.webp", "e");
+        write(paths.data + "/nord/2-dune.json",
+              QJsonDocument(QJsonObject{{"candidate", batch + "/candidate-1.png"}, {"keptAt", now},
+                                        {"exported", paths.userBackgrounds + "/nord/2-dune.webp"}}).toJson());
+        // A version Save set copied in before the list: no record.
+        write(paths.userBackgrounds + "/nord/9x16/2-dune.png", "v");
+        write(paths.userBackgrounds + "/nord/3-by-hand.png", "u");
+
+        Ownership ownership(paths.data);
+        ownership.adoptRecorded(paths.artwork);
+        QVERIFY(ownership.owns(batch + "/candidate-1.png"));
+        QVERIFY(ownership.owns(paths.data + "/nord/2-dune.png"));
+        QVERIFY(ownership.owns(paths.data + "/nord/2-dune.json"));
+        QVERIFY(ownership.owns(paths.userBackgrounds + "/nord/2-dune.webp"));
+        QVERIFY(!ownership.owns(batch + "/notes.png"));
+        QVERIFY(!ownership.owns(loose + "/candidate-1.png"));
+        QVERIFY(!ownership.owns(paths.userBackgrounds + "/nord/9x16/2-dune.png"));
+        QVERIFY(!ownership.owns(paths.userBackgrounds + "/nord/3-by-hand.png"));
+        // Once only: a file appearing later isn't adopted.
+        write(loose + "/candidate-2.png", "x");
+        write(paths.artwork + "/nord/20260101-000002-000/batch.json",
+              QJsonDocument(QJsonObject{{"backend", "codex"}, {"createdAt", now}}).toJson());
+        write(paths.artwork + "/nord/20260101-000002-000/candidate-1.png", "x");
+        ownership.adoptRecorded(paths.artwork);
+        QVERIFY(!ownership.owns(paths.artwork + "/nord/20260101-000002-000/candidate-1.png"));
+    }
+
+    // Small draft groups share a line only where their headers fit: no
+    // header runs under the next. Selecting is the check on a thumbnail;
+    // the bar then offers the orphans, Clear, and says what is locked.
+    void libraryHeadersNeverOverlapAndChecksSelect()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkRed);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        // One-image drafts, each from a different week; the last one isn't
+        // on Oma Easel's list, so it is locked.
+        const QDateTime now = QDateTime::currentDateTime();
+        QStringList drafts;
+        for (int weeks : {2, 6, 10, 14, 19, 25}) {
+            const QString batch = paths.artwork + "/nord/" + now.addDays(-7 * weeks).toString("yyyyMMdd-HHmmss-zzz");
+            write(batch + "/batch.json", QJsonDocument(QJsonObject{{"backend", "codex"}, {"scene", "Week " + QString::number(weeks)},
+                                                                   {"createdAt", now.addDays(-7 * weeks).toString(Qt::ISODate)}}).toJson());
+            QVERIFY(image.save(batch + "/candidate-1.png"));
+            if (weeks != 25)
+                Ownership(paths.data).claim(batch + "/candidate-1.png");
+            drafts << QFileInfo(batch + "/candidate-1.png").canonicalFilePath();
+        }
+        write(paths.data + "/owned.json", [&] {
+            QFile f(paths.data + "/owned.json");
+            f.open(QIODevice::ReadOnly);
+            QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            o.insert("adopted", true);  // the locked one stays unproven
+            return QJsonDocument(o).toJson();
+        }());
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "manual";
+        options.monitors = {{"DP-3", 120, 50}};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+        const QStringList images = data.value("images").toStringList();
+        auto indexOf = [&](const QString &path) { return images.indexOf(QUrl::fromLocalFile(path).toString()); };
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+
+        // No header Select button any more.
+        QVERIFY(!findItem(quick->contentItem(), "select-orphans"));
+        std::function<void(QQuickItem *, QList<QQuickItem *> &)> headers = [&](QQuickItem *item, QList<QQuickItem *> &found) {
+            if (item->objectName().startsWith("section-") && item->isVisible())
+                found << item;
+            for (QQuickItem *child : item->childItems())
+                headers(child, found);
+        };
+        // The library expanded, so every group is laid out.
+        window->setProperty("expanded", true);
+        window->setProperty("page", 2);
+        for (int filter : {1, 0}) {
+            window->setProperty("filter", filter);
+            for (int width : {700, 1000, 1360, 2200}) {
+                quick->resize(width, 1200);
+                QTest::qWait(150);
+                QList<QQuickItem *> found;
+                headers(quick->contentItem(), found);
+                QVERIFY2(found.size() >= 6, qPrintable(QString::number(found.size())));
+                QList<QRectF> boxes;
+                for (QQuickItem *header : found) {
+                    // Everything in it fits it,
+                    QVERIFY2(header->implicitWidth() <= header->width() + 1,
+                             qPrintable(QString("%1 at %2: %3 > %4").arg(header->objectName()).arg(width)
+                                            .arg(header->implicitWidth()).arg(header->width())));
+                    // with no label cut short,
+                    for (QQuickItem *label : header->childItems())
+                        QVERIFY2(!label->isVisible() || !label->property("truncated").toBool(),
+                                 qPrintable(QString("%1 at %2: %3").arg(header->objectName()).arg(width)
+                                                .arg(label->property("text").toString())));
+                    boxes << header->mapRectToScene(QRectF(0, 0, header->width(), header->height()));
+                }
+                // and no two meet.
+                for (int a = 0; a < boxes.size(); ++a)
+                    for (int b = a + 1; b < boxes.size(); ++b)
+                        QVERIFY2(!boxes[a].intersects(boxes[b]),
+                                 qPrintable(QString("%1 and %2 at %3").arg(found[a]->objectName(), found[b]->objectName()).arg(width)));
+            }
+        }
+
+        // The check on a thumbnail picks that image, and only that.
+        window->setProperty("filter", 1);
+        quick->resize(1360, 880);
+        QTest::qWait(150);
+        const int first = indexOf(drafts.at(0)), locked = indexOf(drafts.at(5));
+        QVERIFY(first >= 0 && locked >= 0);
+        const int selectedBefore = window->property("selected").toInt();
+        QQuickItem *bar = findItem(quick->contentItem(), "clear-picked");
+        QVERIFY(bar && !bar->isVisible());
+        auto clickCheck = [&](int index) {
+            QQuickItem *check = findItem(quick->contentItem(), "pick-" + QString::number(index));
+            QVERIFY(check);
+            // It shows on hover.
+            const QPointF tile = check->parentItem()->mapToScene(QPointF(30, 40));
+            QTest::mouseMove(quick, tile.toPoint());
+            QTRY_VERIFY(check->isVisible());
+            const QPoint at = check->mapToScene(QPointF(check->width() / 2, check->height() / 2)).toPoint();
+            QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, at);
+        };
+        clickCheck(first);
+        QTRY_COMPARE(window->property("picked").toList(), (QVariantList{first}));
+        QCOMPARE(window->property("selected").toInt(), selectedBefore);
+        QVERIFY(findItem(quick->contentItem(), "clear-picked")->isVisible());
+        QVERIFY(findItem(quick->contentItem(), "library-trash")->property("enabled").toBool());
+        QVERIFY(!findItem(quick->contentItem(), "picked-locked")->isVisible());
+        // While picking, every check shows.
+        QVERIFY(findItem(quick->contentItem(), "pick-" + QString::number(indexOf(drafts.at(3))))->isVisible());
+        // The locked one can be picked; the bar says it won't be deleted.
+        clickCheck(locked);
+        QTRY_COMPARE(window->property("picked").toList().size(), 2);
+        QVERIFY(findItem(quick->contentItem(), "picked-locked")->isVisible());
+        QVERIFY(findItem(quick->contentItem(), "picked-locked")->property("text").toString().contains("not made by Oma Easel"));
+        // Clicking it again drops it.
+        clickCheck(locked);
+        QTRY_COMPARE(window->property("picked").toList(), (QVariantList{first}));
+        // The orphans in one go, from the bar.
+        QQuickItem *more = findItem(quick->contentItem(), "pick-orphans");
+        QVERIFY(more->isVisible());
+        QTest::qWait(100);  // the bar lays out its new buttons
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          more->mapToScene(QPointF(more->width() / 2, more->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("picked").toList().size(), 6);
+        QVERIFY(!findItem(quick->contentItem(), "pick-orphans")->isVisible());
+        // Esc clears, and the bar goes.
+        QTest::keyClick(quick, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("picked").toList().size(), 0);
+        QVERIFY(!findItem(quick->contentItem(), "clear-picked")->isVisible());
         qunsetenv("XDG_DATA_HOME");
     }
 
@@ -1740,6 +2225,246 @@ private slots:
         QTRY_COMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
         QTest::qWait(50);
         QCOMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
+    }
+
+    // A companion's colors are moved toward its main's, in place.
+    void companionsTakeTheMainsTint()
+    {
+        QTemporaryDir dir;
+        QImage main(80, 40, QImage::Format_RGB32), companion(40, 80, QImage::Format_RGB32);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 80; ++x)
+                main.setPixelColor(x, y, QColor(20 + x / 4, 34 + y / 4, 50 + x / 8));
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 40; ++x)
+                companion.setPixelColor(x, y, QColor(60 + y / 4, 50 + x / 4, 40 + y / 8));
+        const QString mainPath = dir.filePath("main.png"), companionPath = dir.filePath("companion.png");
+        QVERIFY(main.save(mainPath));
+        QVERIFY(companion.save(companionPath));
+        const ColorMatch::Stats want = ColorMatch::measure(mainPath), before = ColorMatch::measure(companionPath);
+        QString error;
+        QVERIFY2(ColorMatch::transfer(mainPath, companionPath, 0.85, &error), qPrintable(error));
+        const ColorMatch::Stats after = ColorMatch::measure(companionPath);
+        auto distance = [](const ColorMatch::Stats &a, const ColorMatch::Stats &b) {
+            return std::hypot(a.mean[0] - b.mean[0], a.mean[1] - b.mean[1], a.mean[2] - b.mean[2]);
+        };
+        QVERIFY(distance(after, want) < distance(before, want) * 0.3);
+        // Still the companion: its own size and format.
+        QCOMPARE(QImage(companionPath).size(), QSize(40, 80));
+        QCOMPARE(QImageReader(companionPath).format(), QByteArray("png"));
+        // A dark, cool picture says so, and names its colors.
+        QCOMPARE(ColorMatch::tone(mainPath).left(10), QString("dark, cool"));
+        const QStringList colors = ColorMatch::dominant(mainPath, 3);
+        QVERIFY(!colors.isEmpty() && colors.size() <= 3);
+        QVERIFY(colors.first().startsWith('#'));
+        QVERIFY(!ColorMatch::transfer(dir.filePath("missing.png"), companionPath, 0.85, &error));
+    }
+
+    // Output's Companion set: candidates for the main, the main chosen, a
+    // prompt for the other screen, and the set saves itself.
+    void dashboardMakesACompanionSet()
+    {
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("ImageMagick is not installed.");
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        write(paths.stockThemes + "/jade-horse/colors.toml", "accent = \"#55aa77\"\n");
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        QDir().mkpath(paths.stockThemes + "/jade-horse/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/jade-horse/backgrounds/1-pond.png"));
+        image.fill(Qt::green);
+        QVERIFY(image.save(dir.filePath("fixture.png")));
+        const QString codex = dir.filePath("fake-codex");
+        write(codex, "#!/bin/sh\n"
+                     "while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=\"$2\"; shift; done\n"
+                     "dest='" + paths.codexImages.toUtf8() + "'/run-$$/image.png\n"
+                     "mkdir -p \"$(dirname \"$dest\")\" && cp '" + dir.filePath("fixture.png").toUtf8() + "' \"$dest\"\n"
+                     "echo \"$dest\" > \"$out\"\n");
+        QVERIFY(QFile::setPermissions(codex, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        const QList<Monitor> monitors{{"DP-2", 50, 90}, {"DP-3", 120, 50}};
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "codex";
+        options.codex = codex;
+        options.monitors = monitors;
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = monitors;
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        QVERIFY(quick);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+
+        // Output lists the screens, then Companion set; choosing it puts the
+        // main on the largest screen.
+        QQuickItem *output = findItem(quick->contentItem(), "output-pick");
+        QVERIFY(output);
+        QCOMPARE(output->property("count").toInt(), 3);
+        QVERIFY(QMetaObject::invokeMethod(window, "chooseOutput", Q_ARG(QVariant, 2)));
+        QVERIFY(window->property("companionOutput").toBool());
+        const QVariantList screens = window->property("screens").value<QJSValue>().toVariant().toList();
+        const int wide = window->property("target").toInt();
+        QCOMPARE(screens.at(wide).toMap().value("name").toString(), QString("DP-3"));
+        QCOMPARE(output->property("currentIndex").toInt(), 2);
+        // Step 1 is the main: options are made, then one is made the main.
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(!window->property("companionOptions").toBool());
+
+        // The first generation makes the main's candidates.
+        window->findChild<QObject *>("sceneField")->setProperty("text", "green hills");
+        window->setProperty("count", 2);
+        QVERIFY(QMetaObject::invokeMethod(window, "generate"));
+        QCOMPARE(studio.candidates().size(), 2);
+        QTRY_VERIFY_WITH_TIMEOUT(!studio.busy(), 10000);
+        QTRY_COMPARE(window->property("results").toList().size(), 2);
+        const int main = window->property("results").toList().at(1).toInt();
+
+        // Chosen, the main leaves a prompt for the tall screen, from its scene.
+        // Still step 1: each option has its own "Make main", on the tile.
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(window->property("companionOptions").toBool());
+        QQuickItem *makeMain = nullptr;
+        QTRY_VERIFY((makeMain = findItem(quick->contentItem(), "use-as-main-1")) && makeMain->isVisible()
+                    && makeMain->width() > 0);
+        QTest::qWait(50);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          makeMain->mapToScene(QPointF(makeMain->width() / 2, makeMain->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("companionStep").toInt(), 2);
+        QVERIFY(findItem(quick->contentItem(), "companion-main")->isVisible());
+        QVERIFY(!findItem(quick->contentItem(), "sceneField")->isVisible());
+        QVariantMap flow = window->property("companionFlow").toMap();
+        QCOMPARE(flow.value("stage").toString(), QString("prompts"));
+        const QVariantList companionSlots = flow.value("slots").toList();
+        QCOMPARE(companionSlots.size(), 1);
+        QCOMPARE(screens.at(companionSlots.at(0).toMap().value("screen").toInt()).toMap().value("name").toString(),
+                 QString("DP-2"));
+        QCOMPARE(companionSlots.at(0).toMap().value("scene").toString(), QString("green hills"));
+        QQuickItem *slotScene = nullptr;
+        QTRY_VERIFY((slotScene = findItem(quick->contentItem(), "companion-scene-0")) && slotScene->isVisible());
+        slotScene->setProperty("text", "a lighthouse on green hills");
+        // Step 3 offers the Companion panel's relationships for each screen.
+        QQuickItem *relation = findItem(quick->contentItem(), "companion-relation-0");
+        QVERIFY(relation && relation->isVisible());
+        QCOMPARE(relation->property("count").toInt(), 4);
+        QCOMPARE(relation->property("currentIndex").toInt(), 0);
+        QMetaObject::invokeMethod(relation, "activated", Q_ARG(int, 3));
+
+        // Then one companion is made, painted to match the main...
+        QVERIFY(QMetaObject::invokeMethod(window, "generate"));
+        QCOMPARE(studio.candidates().size(), 1);
+        const QString companionBatch = QFileInfo(studio.candidates().at(0).toMap().value("path").toString()).absolutePath();
+        const QString prompt = Library::readBatch(companionBatch).value("prompt").toString();
+        QVERIFY(prompt.contains("main wallpaper of a matching set"));
+        QVERIFY(prompt.contains("Scene: a lighthouse on green hills"));
+        QVERIFY(prompt.contains("complements the main wallpaper"));
+        QVERIFY(prompt.contains("main wallpaper's exact colors"));
+        QVERIFY(!prompt.contains("Build the color palette from these theme colors"));
+        QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
+
+        // ...and the set is staged and saved, the main recorded as such.
+        // The next set starts fresh, from step 1.
+        QTRY_COMPARE_WITH_TIMEOUT(window->property("companionStep").toInt(), 1, 10000);
+        QVERIFY(window->property("companionOutput").toBool());
+        const QVariantList sets = desktop.collect().value("sets").toList();
+        QCOMPARE(sets.size(), 1);
+        const QVariantMap set = sets.at(0).toMap();
+        QCOMPARE(set.value("name").toString(), QString("Green hills set"));
+        QCOMPARE(set.value("main").toString(), set.value("displays").toMap().value("DP-3").toString());
+        QVERIFY(set.value("displays").toMap().value("DP-2").toString().contains("/9x16/"));
+        const QVariantList saved = window->property("sets").toList();
+        QCOMPARE(saved.size(), 1);
+        QCOMPARE(saved.at(0).toMap().value("items").toList(), window->property("staged").toList());
+
+        // "✓ Main" goes back to step 1 with the options kept; Start over
+        // clears them.
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        window->setProperty("view", 3);
+        QCOMPARE(window->property("companionStep").toInt(), 2);
+        QQuickItem *mainStep = nullptr;
+        QTRY_VERIFY((mainStep = findItem(quick->contentItem(), "companion-step-1")) && mainStep->isVisible());
+        QTest::qWait(50);
+        const QPoint mainTab = mainStep->mapToScene(QPointF(mainStep->width() / 2, mainStep->height() / 2)).toPoint();
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, mainTab);
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
+        QCOMPARE(window->property("companionFlow").toMap().value("main").toInt(), -1);
+        QVERIFY(window->property("companionOptions").toBool());
+        // The current step's tab does nothing.
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, mainTab);
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QQuickItem *startOver = nullptr;
+        QTRY_VERIFY((startOver = findItem(quick->contentItem(), "start-over")) && startOver->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(startOver, "click"));
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(!window->property("companionOptions").toBool());
+
+        // A library image picked as the main can be cleared: its second
+        // click, its ×, or Esc. Nothing shows until one is picked.
+        QCOMPARE(window->property("companionPick").toInt(), -1);
+        QVERIFY(!findItem(quick->contentItem(), "companion-pick")->isVisible());
+        window->setProperty("filter", 1);
+        int lakeIndex = -1;
+        const QVariantList pics = window->property("pics").toList();
+        for (int i = 0; i < pics.size(); ++i)
+            if (pics.at(i).toString().endsWith("/nord/backgrounds/1-lake.png"))
+                lakeIndex = i;
+        QVERIFY(lakeIndex >= 0);
+        QQuickItem *lake = nullptr;
+        QTRY_VERIFY((lake = findItem(quick->contentItem(), "thumb-" + QString::number(lakeIndex))) && lake->isVisible()
+                    && lake->width() > 0);
+        QTest::qWait(50);
+        const QPoint lakeAt = lake->mapToScene(QPointF(lake->width() / 2, lake->height() / 2)).toPoint();
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QTRY_VERIFY(findItem(quick->contentItem(), "companion-pick")->isVisible());
+        QTest::qWait(400);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QTest::qWait(400);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QQuickItem *clear = nullptr;
+        QTRY_VERIFY((clear = findItem(quick->contentItem(), "clear-pick")) && clear->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(clear, "click"));
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QVERIFY(QMetaObject::invokeMethod(window, "setCompanionPick", Q_ARG(QVariant, lakeIndex)));
+        QCOMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QTest::keyClick(quick, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QCOMPARE(window->property("refs").toList(), QVariantList{});
+
+        // Another theme starts over too: the main belongs to the old one.
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QCOMPARE(window->property("companionStep").toInt(), 2);
+        const QStringList themes = window->property("themes").toStringList();
+        QVERIFY(themes.contains("jade-horse"));
+        window->setProperty("themeIndex", themes.indexOf("jade-horse"));
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
+        qunsetenv("XDG_DATA_HOME");
     }
 
     void dashboardAppliesEachDisplaysImage()

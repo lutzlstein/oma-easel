@@ -19,6 +19,8 @@ public:
     struct Options {
         QString bundled;    // the shipped plugin folder; found when empty
         QString installed;  // ~/.config/omarchy/plugins/<id> when empty
+        QString data;       // Oma Easel's data folder, for the list of files it made
+
         Commands commands;
     };
 
