@@ -844,7 +844,8 @@ ApplicationWindow {
         staged = items;
         finishedSet = {theme: themeName, items: items.slice(), scene: flow.scene, main: screens[flow.screen].name};
         choose(flow.main);
-        notify("Companions ready and staged · Preview, Save set or Apply");
+        // After the studio's own message on the finished batch.
+        Qt.callLater(() => notify("Companions ready and staged · Preview, Save set or Apply"));
         view = 0;
         // Ready for the next set, from step 1.
         companionFlow = {stage: "main", screen: flow.screen, scene: "", main: -1, slots: [], paths: []};
@@ -1091,10 +1092,21 @@ ApplicationWindow {
         if (previewing)
             desktop.revert();
     }
-    // Applies what is staged, saved as a set or not.
-    function applyStaged() {
+    // Whether the staged images are one of this theme's saved sets.
+    function stagedSaved() {
+        return sets.some(s => s.theme === themeName && s.items.length === staged.length && s.items.every((item, i) => item === staged[i]));
+    }
+    // Set by Apply when the staged images aren't saved yet: the save dialog
+    // opens first, offering to save the set or to apply without saving.
+    property bool applyAfterSave: false
+    function applyStaged(unsaved) {
         if (applying)
             return;
+        if (live && !unsaved && !stagedSaved()) {
+            applyAfterSave = true;
+            save.open();
+            return;
+        }
         if (live) {
             applying = staged.slice();
             desktop.apply(assignments(applying), themeName);
@@ -3741,11 +3753,23 @@ ApplicationWindow {
         id: save
         anchors.centerIn: parent
         objectName: "save-set"
-        title: "Save desktop set"
+        title: applyAfterSave ? "Save this set before applying?" : "Save desktop set"
         // A finished companion set suggests its scene as the name.
-        onAboutToShow: setName.text = stagedFinished() ? companionSetName(finishedSet.scene) : "Set " + (sets.length + 1)
+        onAboutToShow: {
+            setName.text = stagedFinished() ? companionSetName(finishedSet.scene) : "Set " + (sets.length + 1);
+            if (applyAfterSave) {
+                standardButton(Dialog.Save).text = "Save and apply";
+                standardButton(Dialog.Discard).text = "Apply without saving";
+            }
+        }
+        onRejected: applyAfterSave = false
+        onDiscarded: {
+            applyAfterSave = false;
+            close();
+            applyStaged(true);
+        }
         modal: true
-        standardButtons: Dialog.Save | Dialog.Cancel
+        standardButtons: applyAfterSave ? Dialog.Save | Dialog.Discard | Dialog.Cancel : Dialog.Save | Dialog.Cancel
         Column {
             spacing: 6
             TextField {
@@ -3768,7 +3792,10 @@ ApplicationWindow {
                 ]);
                 return;
             }
-            saveStaged(setName.text, stagedFinished() ? finishedSet.main : "");
+            const applyNext = applyAfterSave;
+            applyAfterSave = false;
+            if (saveStaged(setName.text, stagedFinished() ? finishedSet.main : "") && applyNext)
+                applyStaged(true);
         }
     }
     // Asks before anything a set depends on is deleted.
@@ -3993,7 +4020,7 @@ ApplicationWindow {
         }
         function onMessageChanged() {
             // Picking a main, the batch's "Keep the ones you like" says the wrong thing.
-            if (studio.message && companionPicking && !studio.busy && results.length)
+            if (studio.message && companionPicking && companionFlow.generated && !studio.busy && results.length)
                 notify("Options ready · click “Make main” on the one you want");
             else if (studio.message)
                 notify(studio.message);
