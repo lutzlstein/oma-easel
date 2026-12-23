@@ -1,10 +1,8 @@
 #include "apigenerators.h"
 
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHttpMultiPart>
-#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMimeDatabase>
@@ -17,6 +15,7 @@ ApiGenerator::ApiGenerator(const QString &key, const QString &model, const Targe
 
 void ApiGenerator::cancel() {
     m_done = true;
+    abandonSave();
     if (m_reply)
         m_reply->abort();
 }
@@ -48,17 +47,16 @@ void ApiGenerator::handle(QNetworkReply *reply) {
     }
     QString error;
     const QByteArray bytes = imageFrom(json, &error);
-    const QImage image = QImage::fromData(bytes);
-    if (image.isNull()) {
+    if (bytes.isEmpty()) {
         emit failed(QString("%1: %2").arg(name(), error.isEmpty() ? QString("no image in the response") : error));
         return;
     }
-    QDir().mkpath(QFileInfo(m_output).absolutePath());
-    if (!image.save(m_output, "PNG")) {
-        emit failed("Could not save the image to " + m_output);
-        return;
-    }
-    emit finished(m_output);
+    save(bytes, {}, m_output, [this](const QString &problem) {
+        if (problem.isEmpty())
+            emit finished(m_output);
+        else
+            emit failed(QString("%1: %2").arg(name(), problem));
+    });
 }
 
 // gpt-image-2 takes any size whose edges are multiples of 16, at most 3840,
