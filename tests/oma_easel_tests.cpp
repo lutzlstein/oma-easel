@@ -2045,6 +2045,11 @@ private slots:
                     QVERIFY2(header->implicitWidth() <= header->width() + 1,
                              qPrintable(QString("%1 at %2: %3 > %4").arg(header->objectName()).arg(width)
                                             .arg(header->implicitWidth()).arg(header->width())));
+                    // with no label cut short,
+                    for (QQuickItem *label : header->childItems())
+                        QVERIFY2(!label->isVisible() || !label->property("truncated").toBool(),
+                                 qPrintable(QString("%1 at %2: %3").arg(header->objectName()).arg(width)
+                                                .arg(label->property("text").toString())));
                     boxes << header->mapRectToScene(QRectF(0, 0, header->width(), header->height()));
                 }
                 // and no two meet.

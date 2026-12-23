@@ -505,6 +505,8 @@ ApplicationWindow {
         font: Qt.font({family: headerProbe.font.family, pixelSize: headerProbe.font.pixelSize, bold: true})
     }
     function headerWidth(title, count, orphanCount, kind, wraps, hidden, narrow) {
+        // Read so the layout runs again once the font has loaded.
+        void (headerFont.averageCharacterWidth + headerBold.averageCharacterWidth + headerBold.font.pixelSize);
         const text = t => Math.ceil(headerFont.advanceWidth(t));
         let parts = [Math.ceil(headerBold.advanceWidth(title))];
         if (orphanCount < count)
@@ -1776,8 +1778,10 @@ ApplicationWindow {
                 text: rowItem.entry.title || ""
                 font.bold: true
                 color: rowItem.entry.kind === "draft" ? ink : subtle
+                // Whole pixels: a layout rounding 62.4 down to 62 would elide it.
                 Layout.fillWidth: true
-                Layout.maximumWidth: implicitWidth
+                Layout.preferredWidth: Math.ceil(implicitWidth)
+                Layout.maximumWidth: Math.ceil(implicitWidth)
                 Layout.minimumWidth: Math.min(implicitWidth, 24)
             }
             // The count, unless they are all orphans and the next says so.
@@ -1786,11 +1790,13 @@ ApplicationWindow {
                 visible: orphanCount < (rowItem.entry.count || 0)
                 text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")
                 color: subtle
+                Layout.preferredWidth: Math.ceil(implicitWidth)
             }
             Txt {
                 visible: (rowItem.entry.orphans || []).length > 0
                 text: (rowItem.entry.orphans || []).length + (parent.narrow ? " orphaned" : " orphaned · suggested for deletion")
                 color: subtle
+                Layout.preferredWidth: Math.ceil(implicitWidth)
             }
             Item {
                 Layout.fillWidth: true
