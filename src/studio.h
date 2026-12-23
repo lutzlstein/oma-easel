@@ -215,6 +215,7 @@ private:
         QString path;
         int total = 0;
         QDateTime started;
+        QString matchTo;  // a companion's main: its colors are matched to it when made
     };
 
     struct Candidate {
@@ -235,6 +236,8 @@ private:
     void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
                     const QString &parent = {}, const QHash<QString, QString> &prompts = {});
     void startCompanion(const QString &source, const QList<Target> &shapes, const QString &scene);
+    // Set while a companion set's batch starts: its jobs match this image's colors.
+    QString m_matchTo;
     QList<Target> companionShapes(const QString &path) const;
     QList<Target> enabledShapes() const;
     Target shapeFor(const QString &key) const;
