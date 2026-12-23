@@ -1825,8 +1825,9 @@ private slots:
         const int wide = window->property("target").toInt();
         QCOMPARE(screens.at(wide).toMap().value("name").toString(), QString("DP-3"));
         QCOMPARE(output->property("currentIndex").toInt(), 2);
-        // Step 1 until options are made for the main.
+        // Step 1 is the main: options are made, then one is made the main.
         QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(!window->property("companionOptions").toBool());
 
         // The first generation makes the main's candidates.
         window->findChild<QObject *>("sceneField")->setProperty("text", "green hills");
@@ -1838,15 +1839,16 @@ private slots:
         const int main = window->property("results").toList().at(1).toInt();
 
         // Chosen, the main leaves a prompt for the tall screen, from its scene.
-        // Step 2: each option has its own "Make main", clicked on the tile.
-        QCOMPARE(window->property("companionStep").toInt(), 2);
+        // Still step 1: each option has its own "Make main", on the tile.
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(window->property("companionOptions").toBool());
         QQuickItem *makeMain = nullptr;
         QTRY_VERIFY((makeMain = findItem(quick->contentItem(), "use-as-main-1")) && makeMain->isVisible()
                     && makeMain->width() > 0);
         QTest::qWait(50);
         QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
                           makeMain->mapToScene(QPointF(makeMain->width() / 2, makeMain->height() / 2)).toPoint());
-        QTRY_COMPARE(window->property("companionStep").toInt(), 3);
+        QTRY_COMPARE(window->property("companionStep").toInt(), 2);
         QVERIFY(findItem(quick->contentItem(), "companion-main")->isVisible());
         QVERIFY(!findItem(quick->contentItem(), "sceneField")->isVisible());
         QVariantMap flow = window->property("companionFlow").toMap();
@@ -1890,29 +1892,68 @@ private slots:
         QCOMPARE(saved.size(), 1);
         QCOMPARE(saved.at(0).toMap().value("items").toList(), window->property("staged").toList());
 
-        // A finished step's tab goes back to it: Pick main keeps the options,
-        // Main options starts over.
+        // "✓ Main" goes back to step 1 with the options kept; Start over
+        // clears them.
         QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
-        QCOMPARE(window->property("companionStep").toInt(), 3);
-        QQuickItem *pickStep = nullptr;
-        QTRY_VERIFY((pickStep = findItem(quick->contentItem(), "companion-step-2")) && pickStep->isVisible());
+        window->setProperty("view", 3);
+        QCOMPARE(window->property("companionStep").toInt(), 2);
+        QQuickItem *mainStep = nullptr;
+        QTRY_VERIFY((mainStep = findItem(quick->contentItem(), "companion-step-1")) && mainStep->isVisible());
         QTest::qWait(50);
-        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
-                          pickStep->mapToScene(QPointF(pickStep->width() / 2, pickStep->height() / 2)).toPoint());
-        QTRY_COMPARE(window->property("companionStep").toInt(), 2);
-        QQuickItem *firstStep = findItem(quick->contentItem(), "companion-step-1");
-        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
-                          firstStep->mapToScene(QPointF(firstStep->width() / 2, firstStep->height() / 2)).toPoint());
+        const QPoint mainTab = mainStep->mapToScene(QPointF(mainStep->width() / 2, mainStep->height() / 2)).toPoint();
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, mainTab);
         QTRY_COMPARE(window->property("companionStep").toInt(), 1);
         QCOMPARE(window->property("companionFlow").toMap().value("main").toInt(), -1);
+        QVERIFY(window->property("companionOptions").toBool());
         // The current step's tab does nothing.
-        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
-                          firstStep->mapToScene(QPointF(firstStep->width() / 2, firstStep->height() / 2)).toPoint());
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, mainTab);
         QCOMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QQuickItem *startOver = nullptr;
+        QTRY_VERIFY((startOver = findItem(quick->contentItem(), "start-over")) && startOver->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(startOver, "click"));
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
+        QVERIFY(!window->property("companionOptions").toBool());
+
+        // A library image picked as the main can be cleared: its second
+        // click, its ×, or Esc. Nothing shows until one is picked.
+        QCOMPARE(window->property("companionPick").toInt(), -1);
+        QVERIFY(!findItem(quick->contentItem(), "companion-pick")->isVisible());
+        window->setProperty("filter", 1);
+        int lakeIndex = -1;
+        const QVariantList pics = window->property("pics").toList();
+        for (int i = 0; i < pics.size(); ++i)
+            if (pics.at(i).toString().endsWith("/nord/backgrounds/1-lake.png"))
+                lakeIndex = i;
+        QVERIFY(lakeIndex >= 0);
+        QQuickItem *lake = nullptr;
+        QTRY_VERIFY((lake = findItem(quick->contentItem(), "thumb-" + QString::number(lakeIndex))) && lake->isVisible()
+                    && lake->width() > 0);
+        QTest::qWait(50);
+        const QPoint lakeAt = lake->mapToScene(QPointF(lake->width() / 2, lake->height() / 2)).toPoint();
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QTRY_VERIFY(findItem(quick->contentItem(), "companion-pick")->isVisible());
+        QTest::qWait(400);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QTest::qWait(400);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, lakeAt);
+        QTRY_COMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QQuickItem *clear = nullptr;
+        QTRY_VERIFY((clear = findItem(quick->contentItem(), "clear-pick")) && clear->isVisible());
+        QVERIFY(QMetaObject::invokeMethod(clear, "click"));
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QVERIFY(QMetaObject::invokeMethod(window, "setCompanionPick", Q_ARG(QVariant, lakeIndex)));
+        QCOMPARE(window->property("companionPick").toInt(), lakeIndex);
+        QTest::keyClick(quick, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("companionPick").toInt(), -1);
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+        QCOMPARE(window->property("refs").toList(), QVariantList{});
 
         // Another theme starts over too: the main belongs to the old one.
         QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
-        QCOMPARE(window->property("companionStep").toInt(), 3);
+        QCOMPARE(window->property("companionStep").toInt(), 2);
         const QStringList themes = window->property("themes").toStringList();
         QVERIFY(themes.contains("jade-horse"));
         window->setProperty("themeIndex", themes.indexOf("jade-horse"));

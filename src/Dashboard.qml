@@ -658,8 +658,17 @@ ApplicationWindow {
     property var companionFlow: null
     // Waiting for the main: every result offers "Use as main".
     readonly property bool companionPicking: companionOutput && !!companionFlow && companionFlow.stage === "main"
-    // 1: make options for the main; 2: pick one; 3: write the companions.
-    readonly property int companionStep: !companionOutput || !companionFlow ? 0 : companionFlow.stage !== "main" ? 3 : companionFlow.generated ? 2 : 1
+    // 1: the main (make options, make one the main); 2: the companions.
+    readonly property int companionStep: !companionOutput || !companionFlow ? 0 : companionFlow.stage === "main" ? 1 : 2
+    // A library image picked in step 1 to be the main, or -1. Picking it
+    // again, its ×, or Esc clears it.
+    readonly property int companionPick: companionStep === 1 && companionFlow.pick !== undefined ? companionFlow.pick : -1
+    function setCompanionPick(art) {
+        if (companionStep === 1)
+            companionFlow = Object.assign({}, companionFlow, {pick: art});
+    }
+    // Step 1 with options on show, each with its "Make main".
+    readonly property bool companionOptions: companionStep === 1 && !!companionFlow.generated && view === 3 && results.length > 0
     function sameShape(a, b) {
         return Math.abs(Math.log((screens[a].w / screens[a].h) / (screens[b].w / screens[b].h))) < 0.05;
     }
@@ -721,14 +730,12 @@ ApplicationWindow {
         companionFlow = {stage: "main", screen: target, scene: "", main: -1, slots: [], paths: []};
         page = 1;
     }
-    // A finished step's tab goes back to it; making companions can't be left.
+    // "✓ Main" goes back to step 1, the options kept; making companions
+    // can't be left.
     function companionGoTo(step) {
         if (!companionFlow || companionFlow.stage === "making" || step >= companionStep)
             return;
-        if (step === 1)
-            companionRestart();
-        else
-            companionBack();
+        companionBack();
     }
     // Another theme's set starts over from step 1.
     onThemeNameChanged: if (companionFlow && companionFlow.stage !== "making") companionRestart()
@@ -946,7 +953,7 @@ ApplicationWindow {
         }
         if (!scene.text.trim() && mode === 0) {
             scene.forceActiveFocus();
-            notify(companionOutput ? "Describe the main image first, then press Generate main" : "Describe a scene or try Surprise me");
+            notify(companionOutput ? "Describe the main image first, then press Generate options" : "Describe a scene or try Surprise me");
             return;
         }
         if (companionOutput)
@@ -1221,6 +1228,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
+            if (companionPick >= 0)
+                setCompanionPick(-1);
             expanded = false;
             inspect = false;
             picked = [];
@@ -1885,6 +1894,9 @@ ApplicationWindow {
                                             themeIndex = themes.indexOf(modelData.theme);
                                         view = 0;
                                     } else {
+                                        // Picking a main in step 1: a second click clears it.
+                                        if (companionStep === 1)
+                                            setCompanionPick(companionPick === imageIndex ? -1 : imageIndex);
                                         choose(imageIndex);
                                         view = 1;
                                     }
@@ -2183,26 +2195,26 @@ ApplicationWindow {
                             width: controls.availableWidth
                             spacing: 12
                             Art {
-                                visible: mode !== 0 && companionStep !== 3
+                                visible: mode !== 0 && companionStep !== 2
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 120
                                 art: sourceArt
                                 fillMode: Image.PreserveAspectFit
                             }
                             Section {
-                                visible: mode !== 0 && companionStep !== 3
+                                visible: mode !== 0 && companionStep !== 2
                                 text: label(sourceArt)
                             }
                             Pick {
                                 id: relations
-                                visible: mode === 2 && companionStep !== 3
+                                visible: mode === 2 && companionStep !== 2
                                 Layout.fillWidth: true
                                 model: relationNames
                                 currentIndex: relationship
                                 onActivated: i => relationship = i
                             }
                             RowLayout {
-                                visible: companionStep !== 3
+                                visible: companionStep !== 2
                                 Layout.fillWidth: true
                                 Section {
                                     text: companionOutput && mode === 0 ? "Main image" : mode === 0 ? "Scene" : "Direction"
@@ -2217,7 +2229,7 @@ ApplicationWindow {
                                 }
                             }
                             TextArea {
-                                visible: companionStep !== 3
+                                visible: companionStep !== 2
                                 id: scene
                                 objectName: "sceneField"
                                 Layout.fillWidth: true
@@ -2243,7 +2255,7 @@ ApplicationWindow {
                                 }
                             }
                             RowLayout {
-                                visible: companionStep < 2
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 Section {
                                     text: "References"
@@ -2255,7 +2267,7 @@ ApplicationWindow {
                                 }
                             }
                             Flow {
-                                visible: companionStep < 2
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 spacing: 6
                                 Repeater {
@@ -2313,10 +2325,10 @@ ApplicationWindow {
                                 }
                             }
                             Rule {
-                                visible: companionStep < 2
+                                visible: companionStep !== 2 && !companionOptions
                             }
                             RowLayout {
-                                visible: companionStep < 2
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 Section {
                                     text: "Theme influence"
@@ -2327,7 +2339,7 @@ ApplicationWindow {
                                 }
                             }
                             Slider {
-                                visible: companionStep < 2
+                                visible: companionStep !== 2 && !companionOptions
                                 id: influence
                                 value: .8
                                 Layout.fillWidth: true
@@ -2379,7 +2391,7 @@ ApplicationWindow {
                                     spacing: 4
                                     // One line each, on one baseline, every bar level.
                                     Repeater {
-                                        model: ["Main options", "Pick main", "Companions"]
+                                        model: ["Main", "Companions"]
                                         Item {
                                             required property string modelData
                                             required property int index
@@ -2397,7 +2409,7 @@ ApplicationWindow {
                                                 cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                                 ToolTip.visible: enabled && containsMouse
                                                 ToolTip.delay: 500
-                                                ToolTip.text: parent.index === 0 ? "Start over: a new main from a new scene" : "Pick a different main"
+                                                ToolTip.text: "Back to the main: pick another option, or make new ones"
                                                 onClicked: companionGoTo(parent.index + 1)
                                             }
                                             Txt {
@@ -2446,51 +2458,68 @@ ApplicationWindow {
                                 }
                                 Txt {
                                     objectName: "companion-guide"
-                                    visible: companionStep < 3
+                                    visible: companionStep === 1
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
-                                    text: companionStep === 1
-                                          ? "Step 1 of 3: Describe the main image in the box above and press Generate main. The options appear on the right, sized for " + screens[target].name + "."
-                                          : "Step 2 of 3: Click “Make main” on the option you like best (on the right). It goes on " + screens[target].name + "; " + companionSlots(target).map(slotScreens).join(" and ") + " get" + (companionSlots(target).length === 1 && !slotScreens(companionSlots(target)[0]).includes(",") ? "s" : "") + " a companion next."
+                                    text: companionOptions
+                                          ? "Step 1 of 2: Click “Make main” on the option you like best (on the right). It goes on " + screens[target].name + "; then you describe the companion for " + companionSlots(target).map(slotScreens).join(" and ") + "."
+                                          : "Step 1 of 2: Describe the main image in the box above and press Generate options. They appear on the right, sized for " + screens[target].name + "."
                                 }
                                 // Any library image can be the main too.
                                 Txt {
-                                    visible: companionStep < 3
+                                    visible: companionStep === 1
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     color: subtle
                                     font.pixelSize: 12
-                                    text: "Or use one you already have: click it in the Background Library, then this button."
+                                    text: companionPick < 0 ? "Or use one you already have: click it in the Background Library." : "Or use the one you picked from the library (click it again, × or Esc to clear):"
                                 }
                                 RowLayout {
-                                    visible: companionStep < 3
+                                    objectName: "companion-pick"
+                                    visible: companionPick >= 0
                                     Layout.fillWidth: true
                                     spacing: 6
                                     Art {
                                         Layout.preferredWidth: 64
                                         Layout.preferredHeight: 40
-                                        art: selected
+                                        art: Math.max(0, companionPick)
+                                        Btn {
+                                            objectName: "clear-pick"
+                                            anchors.top: parent.top
+                                            anchors.right: parent.right
+                                            implicitWidth: 18
+                                            implicitHeight: 18
+                                            leftPadding: 0
+                                            rightPadding: 0
+                                            text: "×"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Clear"
+                                            background: Rectangle {
+                                                color: bg
+                                                border.color: line
+                                            }
+                                            onClicked: setCompanionPick(-1)
+                                        }
                                     }
                                     Btn {
                                         objectName: "use-as-main"
                                         Layout.fillWidth: true
-                                        enabled: selected >= 0
-                                        text: "Make “" + label(selected) + "” the main"
-                                        onClicked: useAsMain(selected)
+                                        text: companionPick >= 0 ? "Make “" + label(companionPick) + "” the main" : ""
+                                        onClicked: useAsMain(companionPick)
                                     }
                                 }
                                 Txt {
-                                    visible: companionStep === 3
+                                    visible: companionStep === 2
                                     Layout.fillWidth: true
                                     wrapMode: Text.Wrap
                                     text: companionPanel.stage === "making"
                                           ? "Making the companions. They're saved with the main as a set when they're done."
-                                          : "Step 3 of 3: Describe what " + companionSlots(companionFlow ? companionFlow.screen : target).map(slotScreens).join(" and ") + " should show (it starts as the main's scene), then press Generate companions."
+                                          : "Step 2 of 2: Describe what " + companionSlots(companionFlow ? companionFlow.screen : target).map(slotScreens).join(" and ") + " should show (it starts as the main's scene), then press Generate companions."
                                 }
                                 // The main, once chosen.
                                 RowLayout {
                                     objectName: "companion-main"
-                                    visible: companionStep === 3
+                                    visible: companionStep === 2
                                     Layout.fillWidth: true
                                     spacing: 8
                                     Art {
@@ -2636,7 +2665,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 38
                         primary: true
-                        text: companionOutput && companionFlow && companionFlow.stage !== "main" ? "Generate companions · " + companionFlow.slots.length + "    Ctrl ↵" : (companionOutput ? "Generate main" : mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
+                        text: companionOutput && companionFlow && companionFlow.stage !== "main" ? "Generate companions · " + companionFlow.slots.length + "    Ctrl ↵" : (companionOutput ? "Generate options" : mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
                         onClicked: generate()
                     }
                     Txt {
