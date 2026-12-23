@@ -1767,10 +1767,13 @@ private slots:
         const Paths paths = Paths::underRoot(dir.path());
         write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
         write(paths.currentThemeName, "nord\n");
+        write(paths.stockThemes + "/jade-horse/colors.toml", "accent = \"#55aa77\"\n");
         QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
         QImage image(120, 50, QImage::Format_RGB32);
         image.fill(Qt::blue);
         QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        QDir().mkpath(paths.stockThemes + "/jade-horse/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/jade-horse/backgrounds/1-pond.png"));
         image.fill(Qt::green);
         QVERIFY(image.save(dir.filePath("fixture.png")));
         const QString codex = dir.filePath("fake-codex");
@@ -1874,9 +1877,9 @@ private slots:
         QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
 
         // ...and the set is staged and saved, the main recorded as such.
-        QTRY_VERIFY_WITH_TIMEOUT(window->property("companionFlow").isNull()
-                                     || !window->property("companionFlow").isValid(), 10000);
-        QVERIFY(!window->property("companionOutput").toBool());
+        // The next set starts fresh, from step 1.
+        QTRY_COMPARE_WITH_TIMEOUT(window->property("companionStep").toInt(), 1, 10000);
+        QVERIFY(window->property("companionOutput").toBool());
         const QVariantList sets = desktop.collect().value("sets").toList();
         QCOMPARE(sets.size(), 1);
         const QVariantMap set = sets.at(0).toMap();
@@ -1886,6 +1889,34 @@ private slots:
         const QVariantList saved = window->property("sets").toList();
         QCOMPARE(saved.size(), 1);
         QCOMPARE(saved.at(0).toMap().value("items").toList(), window->property("staged").toList());
+
+        // A finished step's tab goes back to it: Pick main keeps the options,
+        // Main options starts over.
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QCOMPARE(window->property("companionStep").toInt(), 3);
+        QQuickItem *pickStep = nullptr;
+        QTRY_VERIFY((pickStep = findItem(quick->contentItem(), "companion-step-2")) && pickStep->isVisible());
+        QTest::qWait(50);
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          pickStep->mapToScene(QPointF(pickStep->width() / 2, pickStep->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("companionStep").toInt(), 2);
+        QQuickItem *firstStep = findItem(quick->contentItem(), "companion-step-1");
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          firstStep->mapToScene(QPointF(firstStep->width() / 2, firstStep->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
+        QCOMPARE(window->property("companionFlow").toMap().value("main").toInt(), -1);
+        // The current step's tab does nothing.
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          firstStep->mapToScene(QPointF(firstStep->width() / 2, firstStep->height() / 2)).toPoint());
+        QCOMPARE(window->property("companionStep").toInt(), 1);
+
+        // Another theme starts over too: the main belongs to the old one.
+        QVERIFY(QMetaObject::invokeMethod(window, "useAsMain", Q_ARG(QVariant, main)));
+        QCOMPARE(window->property("companionStep").toInt(), 3);
+        const QStringList themes = window->property("themes").toStringList();
+        QVERIFY(themes.contains("jade-horse"));
+        window->setProperty("themeIndex", themes.indexOf("jade-horse"));
+        QTRY_COMPARE(window->property("companionStep").toInt(), 1);
         qunsetenv("XDG_DATA_HOME");
     }
 
