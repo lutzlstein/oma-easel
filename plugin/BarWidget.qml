@@ -47,7 +47,9 @@ BarWidget {
 
   function activate() {
     if (!root.installed) {
-      Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", "sudo pacman -U https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst"])
+      // Downloaded first: given a URL, pacman also wants a signature file,
+      // which the release doesn't have, and fails with a 404.
+      Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation", "f=\"$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst\" && curl -fL -o \"$f\" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U \"$f\""])
       return
     }
     if (root.running)
