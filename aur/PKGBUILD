@@ -2,7 +2,7 @@
 # Update pkgver and sha256sums for each release (updpkgsums), then
 # makepkg --printsrcinfo > .SRCINFO before pushing to the AUR.
 pkgname=oma-easel
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc='Generate new backgrounds for your Omarchy themes'
 arch=('x86_64' 'aarch64')
@@ -32,6 +32,6 @@ package() {
   find plugin -maxdepth 1 -type f -exec install -Dm644 -t "$pkgdir/usr/share/oma-easel/plugin" {} +
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 src/assets/fonts/OFL.txt "$pkgdir/usr/share/licenses/$pkgname/Bitcount-OFL.txt"
-  install -Dm644 pkgbuild/oma-easel.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/oma-easel.png"
+  install -Dm644 pkgbuild/oma-easel.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/oma-easel.svg"
   install -Dm644 pkgbuild/oma-easel.desktop "$pkgdir/usr/share/applications/oma-easel.desktop"
 }
