@@ -9,6 +9,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QUrl>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -21,6 +23,8 @@
 #include <algorithm>
 
 #include "codexgenerator.h"
+#include "colormatch.h"
+#include "ownership.h"
 #include "keystore.h"
 #include "promptbuilder.h"
 
@@ -790,7 +794,8 @@ QString Studio::buildPrompt(const Target &target, bool recompose) const {
 // prompt, and each candidate which shape it is for, so keeping one later
 // sizes it right. The palette is copied in, so the record still says what
 // the theme looked like after the theme changes.
-QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shapes, int count, bool recompose) const {
+QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shapes, int count, bool recompose,
+                              const QHash<QString, QString> &prompts) const {
     const QList<Target> made = shapes.isEmpty() ? QList<Target>{m_target} : shapes;
     QJsonObject palette;
     for (auto it = m_theme.colors.cbegin(); it != m_theme.colors.cend(); ++it)
@@ -800,14 +805,14 @@ QJsonObject Studio::batchInfo(const QString &backend, const QList<Target> &shape
     int index = 0;
     for (const Target &shape : made) {
         QJsonObject json = shape.toJson();
-        json.insert("prompt", buildPrompt(shape, recompose));
+        json.insert("prompt", prompts.value(shape.key(), buildPrompt(shape, recompose)));
         shapeList.append(json);
         for (int i = 0; i < count; ++i)
             byCandidate.insert(QFileInfo(Library::candidatePath({}, index++)).fileName(), shape.key());
     }
     return {{"scene", m_scene.trimmed()},
             {"change", recompose ? QString() : m_change},
-            {"prompt", buildPrompt(made.first(), recompose)},
+            {"prompt", prompts.value(made.first().key(), buildPrompt(made.first(), recompose))},
             {"shapes", shapeList},
             {"candidateShapes", byCandidate},
             {"references", QJsonArray::fromStringList(m_references)},
@@ -905,9 +910,9 @@ void Studio::generateFor(const QString &monitor, const QString &sourceImage, con
 // One batch with `m_count` candidates for each shape. A companion batch
 // recomposes `companionOf` for the other shapes instead of making new scenes.
 void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
-                        const QString &parent) {
+                        const QString &parent, const QHash<QString, QString> &prompts) {
     QString error;
-    QJsonObject info = batchInfo(m_backend, shapes, m_count, recompose);
+    QJsonObject info = batchInfo(m_backend, shapes, m_count, recompose, prompts);
     if (!companionOf.isEmpty())
         info.insert("companionOf", companionOf);
     // Lineage: the image this generation started from, if any.
@@ -924,7 +929,7 @@ void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QStri
     const int total = m_count * int(shapes.size());
     int index = 0;
     for (const Target &shape : shapes) {
-        const QString prompt = buildPrompt(shape, recompose);
+        const QString prompt = prompts.value(shape.key(), buildPrompt(shape, recompose));
         for (int i = 0; i < m_count; ++i) {
             const QString path = Library::candidatePath(m_batch, index++);
             m_candidates.append({path, "pending", {}, {}, shape});
@@ -935,7 +940,8 @@ void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QStri
                 m_candidates.last().error = error;
                 continue;
             }
-            m_jobs.append({generator, m_theme.slug, m_batch, m_batchScene, path, total, QDateTime::currentDateTime()});
+            m_jobs.append({generator, m_theme.slug, m_batch, m_batchScene, path, total, QDateTime::currentDateTime(),
+                           m_matchTo});
             connect(generator, &Generator::finished, this, [this, generator](const QString &) { jobEnded(generator, true, {}); });
             connect(generator, &Generator::failed, this, [this, generator](const QString &error) { jobEnded(generator, false, error); });
             generator->start({prompt, m_references, path});
@@ -985,6 +991,34 @@ void Studio::jobEnded(Generator *generator, bool ok, const QString &error) {
     for (int i = 0; i < m_jobs.size(); ++i) {
         if (m_jobs.at(i).generator != generator)
             continue;
+        // What Oma Easel made is on its list, so it may later delete it.
+        if (ok)
+            Ownership(m_paths.data).claim(m_jobs.at(i).path);
+        // A companion takes on its main's tint before anyone sees it, off
+        // the UI thread (a large image takes seconds); the job stays pending
+        // until then. The image is kept either way.
+        if (ok && !m_jobs.at(i).matchTo.isEmpty()) {
+            const QString reference = m_jobs.at(i).matchTo, path = m_jobs.at(i).path;
+            m_jobs[i].matchTo.clear();
+            auto *watcher = new QFutureWatcher<QString>(this);
+            connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, generator] {
+                const QString problem = watcher->result();
+                watcher->deleteLater();
+                if (!problem.isEmpty())
+                    qWarning("%s", qPrintable(problem));
+                jobEnded(generator, true, {});
+            });
+            const QString data = m_paths.data;
+            watcher->setFuture(QtConcurrent::run([reference, path, data] {
+                // Rewrites the candidate in place: only one Oma Easel made.
+                QString problem;
+                Ownership ownership(data);
+                if (ownership.mayWrite(path, &problem) && ColorMatch::transfer(reference, path, 0.85, &problem))
+                    ownership.claim(path);
+                return problem;
+            }));
+            return;
+        }
         const Job job = m_jobs.takeAt(i);
         generator->deleteLater();
         if (job.batch == m_batch)
@@ -1095,7 +1129,9 @@ void Studio::discard(int index) {
         endPreview();
     // A kept candidate's master and export stay; only the cached copy goes.
     const QString path = m_candidates.at(index).path;
-    QFile::remove(path);
+    QString refused;
+    if (!Ownership(m_paths.data).remove(path, &refused))
+        qWarning("%s", qPrintable(refused));
     if (m_references.removeOne(path))
         emit referencesChanged();
     m_candidates.removeAt(index);
@@ -1210,6 +1246,52 @@ void Studio::startCompanion(const QString &source, const QList<Target> &shapes, 
     m_change.clear();
     emit referencesChanged();
     startBatch(shapes, true, source);
+}
+
+void Studio::generateCompanions(const QString &mainImage, const QVariantList &companions) {
+    const QString main = QUrl(mainImage).isLocalFile() ? QUrl(mainImage).toLocalFile() : mainImage;
+    if (manual()) {
+        setMessage(tr("Companions need an image model. Choose one in Settings."));
+        return;
+    }
+    if (!QFileInfo(main).isFile()) {
+        setMessage(tr("The main image is gone. Choose another."));
+        return;
+    }
+    QString mainScene = sceneOf(main);
+    if (mainScene.isEmpty())
+        mainScene = tr("the scene in the attached image");
+    // The main's own colors, for the prompts; once made, each companion's
+    // colors are moved toward the main's as well.
+    const QStringList colors = ColorMatch::dominant(main, 6);
+    const QString tone = ColorMatch::tone(main);
+    // One image per shape: screens of one shape show the same picture.
+    QList<Target> shapes;
+    QHash<QString, QString> prompts;
+    for (const QVariant &value : companions) {
+        const QVariantMap slot = value.toMap();
+        const Target shape = shapeOfMonitor(slot.value("monitor").toString());
+        if (prompts.contains(shape.key()))
+            continue;
+        const QString scene = slot.value("scene").toString().trimmed();
+        shapes << shape;
+        prompts.insert(shape.key(), PromptBuilder::buildCompanion(scene.isEmpty() ? mainScene : scene, colors, tone, 1,
+                                                                  shape, slot.value("intent").toString()));
+    }
+    if (shapes.isEmpty()) {
+        setMessage(tr("Choose at least one screen for a companion."));
+        return;
+    }
+    m_references = {main};
+    emit referencesChanged();
+    m_scene = mainScene;
+    m_change.clear();
+    const int count = m_count;
+    m_count = 1;
+    m_matchTo = main;
+    startBatch(shapes, true, main, {}, prompts);
+    m_matchTo.clear();
+    m_count = count;
 }
 
 void Studio::preview(int index) {
@@ -1379,6 +1461,7 @@ void Studio::importFiles(const QStringList &files) {
         setMessage(error);
         return;
     }
+    Ownership(m_paths.data).claim(imported);
     if (newBatch)
         m_candidates.clear();
     // An imported image is for whichever of the user's shapes it is closest to.

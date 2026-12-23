@@ -82,9 +82,12 @@ public:
     static QString slugify(const QString &text, int maxWords = 5);
     static int nextNumber(const QStringList &fileNames);
 
-private:
+    // Writes `source` at `destination` in the target's size and format; never
+    // over a file Oma Easel didn't make.
     bool exportImage(const QString &source, const QString &destination, const Target &target,
                      const ExportOptions &options, QString *error) const;
+
+private:
 
     Paths m_paths;
     QString m_magick;

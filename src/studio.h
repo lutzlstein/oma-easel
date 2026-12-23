@@ -157,6 +157,12 @@ public:
     // separated by " · "; empty
     // when there is nothing to make.
     Q_INVOKABLE QString companionPlan(const QString &path) const;
+    // A companion set's other images: one for each of `companions`, {monitor, scene, intent},
+    // painted to match `main`, the set's main image. Each slot's scene is
+    // what that screen shows; empty, it is the main's own scene. Its intent
+    // is the Companion panel's: "recompose", "extend", "view" or "complement". They come
+    // as one batch, one candidate per slot, whatever the count is.
+    Q_INVOKABLE void generateCompanions(const QString &main, const QVariantList &companions);
     // Saves a candidate made for another shape as `background`'s version.
     Q_INVOKABLE void keepVariant(int index, const QString &background);
     Q_INVOKABLE void toggleDisplay(const QString &key);
@@ -209,6 +215,7 @@ private:
         QString path;
         int total = 0;
         QDateTime started;
+        QString matchTo;  // a companion's main: its colors are matched to it when made
     };
 
     struct Candidate {
@@ -223,11 +230,14 @@ private:
     void setMessage(const QString &message);
     void reloadBackgrounds();
     QString buildPrompt(const Target &target, bool recompose = false) const;
+    // `prompts`, by shape key, replace the prompts built from the scene.
     QJsonObject batchInfo(const QString &backend, const QList<Target> &shapes = {}, int count = 0,
-                          bool recompose = false) const;
+                          bool recompose = false, const QHash<QString, QString> &prompts = {}) const;
     void startBatch(const QList<Target> &shapes, bool recompose, const QString &companionOf,
-                    const QString &parent = {});
+                    const QString &parent = {}, const QHash<QString, QString> &prompts = {});
     void startCompanion(const QString &source, const QList<Target> &shapes, const QString &scene);
+    // Set while a companion set's batch starts: its jobs match this image's colors.
+    QString m_matchTo;
     QList<Target> companionShapes(const QString &path) const;
     QList<Target> enabledShapes() const;
     Target shapeFor(const QString &key) const;

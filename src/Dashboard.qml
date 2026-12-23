@@ -108,7 +108,8 @@ ApplicationWindow {
         return items.includes(-1) ? null : {
             name: record.name,
             theme: record.theme,
-            items: items
+            items: items,
+            main: record.main ? pics.indexOf(record.main) : -1
         };
     }
     // A renamed file's new URL, by index; indices never change.
@@ -451,14 +452,20 @@ ApplicationWindow {
                 if (!all.length)
                     continue;
                 let w = Math.min(all.length, cols);
-                if (!line || line.used + tileGap + w * cw > width + .5) {
+                const key = sectionKey(g.theme, sec);
+                const title = sec.kind === "draft" ? "Drafts · " + sec.title : sec.title;
+                // Wide enough for its header, so headers never run into
+                // each other; the long labels only where they fit too.
+                const wraps = all.length > w;
+                const header = narrow => headerWidth(title, all.length, sec.orphans.length, sec.kind, wraps, all.length - w, narrow);
+                const tileWidth = Math.min(width, Math.max(w * cw, header(true)));
+                if (!line || line.used + tileGap + tileWidth > width + .5) {
                     line = {tiles: [], used: -tileGap, height: 0};
                     rows.push(line);
                 }
                 let cells = [];
                 for (let n = 0; n < all.length; n += w)
                     cells.push({cells: all.slice(n, n + w), links: sec.links || {}});
-                const key = sectionKey(g.theme, sec);
                 const folded = cells.length > 1 && !opened[key];
                 const hidden = folded ? all.length - cells[0].cells.length : 0;
                 if (folded)
@@ -469,10 +476,11 @@ ApplicationWindow {
                     hidden: hidden,
                     header: "section",
                     kind: sec.kind,
-                    title: sec.kind === "draft" ? "Drafts · " + sec.title : sec.title,
+                    title: title,
                     count: all.length,
                     orphans: sec.orphans,
-                    width: w * cw,
+                    width: tileWidth,
+                    narrow: tileWidth < header(false),
                     rows: cells,
                     height: 26 + cells.length * 94
                 };
@@ -482,6 +490,33 @@ ApplicationWindow {
             }
         }
         return rows;
+    }
+    // How wide a section's header is: title, count, orphans, fold button.
+    Txt {
+        id: headerProbe
+        visible: false
+    }
+    FontMetrics {
+        id: headerFont
+        font: headerProbe.font
+    }
+    FontMetrics {
+        id: headerBold
+        font: Qt.font({family: headerProbe.font.family, pixelSize: headerProbe.font.pixelSize, bold: true})
+    }
+    function headerWidth(title, count, orphanCount, kind, wraps, hidden, narrow) {
+        // Read so the layout runs again once the font has loaded.
+        void (headerFont.averageCharacterWidth + headerBold.averageCharacterWidth + headerBold.font.pixelSize);
+        const text = t => Math.ceil(headerFont.advanceWidth(t));
+        let parts = [Math.ceil(headerBold.advanceWidth(title))];
+        if (orphanCount < count)
+            parts.push(text(count + (kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")));
+        if (orphanCount)
+            parts.push(text(orphanCount + (narrow ? " orphaned" : " orphaned · suggested for deletion")));
+        if (wraps)
+            parts.push(text(hidden > 0 ? "+" + hidden + " more" : "Less") + 20);
+        // Margins, spacing, and a little room to breathe.
+        return parts.reduce((a, b) => a + b, 0) + 6 * parts.length + 6 + 8;
     }
     function rowHeight(row) {
         return row.tiles ? row.height : row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : 94;
@@ -642,6 +677,214 @@ ApplicationWindow {
             target = (target + 1) % screens.length;
         page = 1;
     }
+    // Companion set, Output's last entry: the first batch holds candidates
+    // for the main image, on the target screen. Once one is chosen as the
+    // main, every screen of another shape gets a prompt of its own, and its
+    // companion is painted to match the main. The finished set saves itself.
+    // companionFlow: null, or {stage: "main" | "prompts" | "making", screen,
+    // scene, main (an art index), slots: [{screen, scene}], paths: [{path,
+    // monitors}]}.
+    // How a companion relates to its source, in the Companion panel and in a
+    // companion set's step 3; relationIntents are what the studio is told.
+    readonly property var relationNames: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
+    readonly property var relationIntents: ["recompose", "extend", "view", "complement"]
+    property bool companionOutput: false
+    property var companionFlow: null
+    // Waiting for the main: every result offers "Use as main".
+    readonly property bool companionPicking: companionOutput && !!companionFlow && companionFlow.stage === "main"
+    // 1: the main (make options, make one the main); 2: the companions.
+    readonly property int companionStep: !companionOutput || !companionFlow ? 0 : companionFlow.stage === "main" ? 1 : 2
+    // A library image picked in step 1 to be the main, or -1. Picking it
+    // again, its ×, or Esc clears it.
+    readonly property int companionPick: companionStep === 1 && companionFlow.pick !== undefined ? companionFlow.pick : -1
+    function setCompanionPick(art) {
+        if (companionStep === 1)
+            companionFlow = Object.assign({}, companionFlow, {pick: art});
+    }
+    // Step 1 with options on show, each with its "Make main".
+    readonly property bool companionOptions: companionStep === 1 && !!companionFlow.generated && view === 3 && results.length > 0
+    function sameShape(a, b) {
+        return Math.abs(Math.log((screens[a].w / screens[a].h) / (screens[b].w / screens[b].h))) < 0.05;
+    }
+    // The screen a companion set's main goes on by default: the largest,
+    // since its image becomes the theme's background.
+    readonly property int largestScreen: screens.reduce((best, m, i) => m.w * m.h > screens[best].w * screens[best].h ? i : best, 0)
+    // One screen for each shape other than the main's, for its companion.
+    function companionSlots(main) {
+        let slots = [];
+        screens.forEach((_, i) => {
+            if (!sameShape(i, main) && !slots.some(s => sameShape(s, i)))
+                slots.push(i);
+        });
+        return slots;
+    }
+    // Every screen of a slot's shape, as "DP-2, HDMI-1".
+    function slotScreens(slot) {
+        return screens.filter((_, i) => sameShape(i, slot)).map(m => m.name).join(", ");
+    }
+    function chooseOutput(i) {
+        if (i < screens.length) {
+            companionOutput = false;
+            companionFlow = null;
+            target = i;
+            return;
+        }
+        if (!companionOutput)
+            target = largestScreen;
+        companionOutput = true;
+        companionFlow = {stage: "main", screen: target, scene: "", main: -1, slots: [], paths: []};
+    }
+    // The selected image becomes the main; each other shape gets a prompt,
+    // starting from the main's own scene so the set matches.
+    function useAsMain(art) {
+        if (art < 0 || art >= pics.length)
+            return;
+        const known = scenes[pics[art]] || (making ? studio.sceneOf(localPath(pics[art])) : "");
+        const base = known || (companionFlow && companionFlow.scene) || "";
+        companionFlow = {
+            stage: "prompts",
+            screen: target,
+            scene: base,
+            main: art,
+            slots: companionSlots(target).map(i => ({screen: i, scene: base, relation: relationship})),
+            paths: []
+        };
+        notify("Main chosen · now describe the companion for " + companionSlots(target).map(slotScreens).join(" and ") + ", then Generate companions");
+        page = 1;
+    }
+    function companionBack() {
+        companionFlow = Object.assign({}, companionFlow, {stage: "main", main: -1, generated: true});
+        if (results.length)
+            view = 3;
+    }
+    // Back to step 1: a new main, from a new scene.
+    function companionRestart() {
+        if (!companionOutput)
+            return;
+        companionFlow = {stage: "main", screen: target, scene: "", main: -1, slots: [], paths: []};
+        page = 1;
+    }
+    // "✓ Main" goes back to step 1, the options kept; making companions
+    // can't be left.
+    function companionGoTo(step) {
+        if (!companionFlow || companionFlow.stage === "making" || step >= companionStep)
+            return;
+        companionBack();
+    }
+    // Another theme's set starts over from step 1.
+    onThemeNameChanged: if (companionFlow && companionFlow.stage !== "making") companionRestart()
+    function generateCompanions() {
+        const flow = companionFlow;
+        if (!flow.slots.length) {
+            notify("Every screen has the main's shape; there is nothing to make a companion for");
+            return;
+        }
+        if (!making) {
+            // Samples: any other image stands in for each companion.
+            const pool = pics.map((_, i) => i).filter(i => i !== flow.main && origin(i) === themeName);
+            finishCompanionSet(flow.slots.map((s, n) => pool[(serial + n) % Math.max(1, pool.length)] ?? flow.main));
+            serial += flow.slots.length;
+            return;
+        }
+        studio.generateCompanions(localPath(pics[flow.main]), flow.slots.map(s => ({
+            monitor: screens[s.screen].name,
+            scene: s.scene,
+            intent: relationIntents[s.relation || 0]
+        })));
+        const made = studio.candidates.map(c => ({path: c.path, monitors: c.monitors}));
+        if (!studio.busy || !made.length)
+            return;
+        companionFlow = Object.assign({}, flow, {stage: "making", paths: made});
+        keepLibrary = false;
+        view = 3;
+        expanded = false;
+        page = 0;
+    }
+    // Watches the companions' batch; once each is made, the set is staged
+    // and saved. A failure goes back to the prompts to try again.
+    function checkCompanions() {
+        const flow = companionFlow;
+        if (!flow || flow.stage !== "making")
+            return;
+        const list = studio.candidates;
+        let failed = "";
+        for (const p of flow.paths) {
+            const c = list.find(c => c.path === p.path);
+            const state = c ? c.state : studio.history.some(b => b.candidates.some(h => h.path === p.path)) ? "ready" : "pending";
+            if (state === "pending")
+                return;
+            if (state === "failed")
+                failed = (c && c.error) || "a companion failed";
+        }
+        if (failed) {
+            companionFlow = Object.assign({}, flow, {stage: "prompts", paths: []});
+            notify("Companion not made · " + failed + " · Generate companions to try again");
+            return;
+        }
+        const paths = flow.paths.map(p => p.path);
+        const arts = include(paths, studio.themeSlug, paths.map(() => "generated"));
+        finishCompanionSet(flow.slots.map(s => {
+            const k = flow.paths.findIndex(p => p.monitors.split(", ").includes(screens[s.screen].name));
+            return k >= 0 ? arts[k] : arts[flow.slots.indexOf(s)];
+        }));
+    }
+    // The main on its screens, each companion on its shape's, saved as a set.
+    function finishCompanionSet(companions) {
+        const flow = companionFlow;
+        let items = staged.slice();
+        screens.forEach((_, i) => {
+            if (sameShape(i, flow.screen))
+                items[i] = flow.main;
+            const n = flow.slots.findIndex(s => sameShape(s.screen, i));
+            if (n >= 0 && companions[n] !== undefined && companions[n] >= 0)
+                items[i] = companions[n];
+        });
+        staged = items;
+        saveStaged(companionSetName(flow.scene), screens[flow.screen].name);
+        choose(flow.main);
+        view = 0;
+        // Ready for the next set, from step 1.
+        companionFlow = {stage: "main", screen: flow.screen, scene: "", main: -1, slots: [], paths: []};
+    }
+    // "Misty harbor at dawn set", or "Companion set 2" without a scene;
+    // never the name of one of the theme's sets already.
+    function companionSetName(text) {
+        const words = sentence(text || "").split(/\s+/).slice(0, 6).join(" ").replace(/[.,;:]+$/, "");
+        const base = words ? words + " set" : "Companion set";
+        const taken = name => sets.some(s => s.theme === themeName && s.name === name);
+        let name = base, n = 2;
+        while (taken(name))
+            name = base + " " + n++;
+        return name;
+    }
+    // Saves what is staged as a set named `name`; `main`, a display's name,
+    // marks the set's main image. Returns the set, or null.
+    function saveStaged(name, main) {
+        if (!live) {
+            const set = {name: name, theme: themeName, items: staged.slice(), main: main ? staged[screens.findIndex(m => m.name === main)] : -1};
+            sets = sets.filter(s => s.name !== name || s.theme !== themeName).concat([set]);
+            notify("Saved " + name + " · sample only");
+            return set;
+        }
+        const result = desktop.saveSet(themeName, name, assignments(staged), main || "");
+        if (!result.ok) {
+            notify(result.message);
+            return null;
+        }
+        // What went into the set is chosen, no longer an orphan.
+        let c = Object.assign({}, chosen);
+        staged.forEach(i => c[pics[i]] = true);
+        chosen = c;
+        const fresh = result.files.filter(f => !pics.includes(f));
+        addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
+        added = added.concat(fresh);
+        const set = toSet(result.set);
+        sets = sets.filter(s => s.name !== name || s.theme !== themeName).concat(set ? [set] : []);
+        if (set)
+            staged = set.items.slice();
+        notify(result.message);
+        return set;
+    }
     SpinnerClock {
         id: generationClock
         host: win
@@ -734,6 +977,21 @@ ApplicationWindow {
             view = 0;
     }
     function generate() {
+        if (companionOutput && companionFlow && companionFlow.stage === "prompts") {
+            generateCompanions();
+            return;
+        }
+        if (companionOutput && companionFlow && companionFlow.stage === "making") {
+            notify("The companions are still being made");
+            return;
+        }
+        if (!scene.text.trim() && mode === 0) {
+            scene.forceActiveFocus();
+            notify(companionOutput ? "Describe the main image first, then press Generate options" : "Describe a scene or try Surprise me");
+            return;
+        }
+        if (companionOutput)
+            companionFlow = {stage: "main", screen: target, scene: scene.text.trim(), main: -1, slots: [], paths: [], generated: true};
         if (making) {
             const intent = mode === 1 ? "remix" : mode === 2 ? ["recompose", "extend", "view", "complement"][relationship] : "";
             if (!scene.text.trim() && mode === 0) {
@@ -849,13 +1107,18 @@ ApplicationWindow {
         applied = staged.slice();
         notify("Applied in preview only");
     }
-    function canTrash(i) {
-        return live && (kind(i) === "generated" || kind(i) === "imported");
+    // Oma Easel deletes only files it made: the desktop keeps the list.
+    function made(i) {
+        return i >= 0 && !!desktop.owns(pics[i]);
     }
-    // Backgrounds added to a theme (not shipped with it) can go too, but
-    // only once confirmed: saved sets that show them go with them.
+    function canTrash(i) {
+        return live && (kind(i) === "generated" || kind(i) === "imported") && made(i);
+    }
+    // Backgrounds Oma Easel added to a theme (not shipped with it, nor put
+    // there by hand) can go too, but only once confirmed: saved sets that
+    // show them go with them.
     function canDelete(i) {
-        return live && kind(i) === "theme";
+        return live && kind(i) === "theme" && made(i);
     }
     readonly property bool trashable: canTrash(selected) || canDelete(selected)
     // What Trash acts on: the picked images, or else the selected one.
@@ -884,7 +1147,7 @@ ApplicationWindow {
     }
     function trashImages(list, confirmed) {
         if (list.length === 1 && !canTrash(list[0]) && !(confirmed && canDelete(list[0]))) {
-            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
+            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Oma Easel didn't make this file, so it leaves it alone");
             return;
         }
         if (list.length === 1 && (staged.includes(list[0]) || applied.includes(list[0]))) {
@@ -1004,6 +1267,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Escape"
         onActivated: {
+            if (companionPick >= 0)
+                setCompanionPick(-1);
             expanded = false;
             inspect = false;
             picked = [];
@@ -1504,12 +1769,20 @@ ApplicationWindow {
             anchors.rightMargin: 3
             anchors.topMargin: 4
             spacing: 6
-            // A tile one or two thumbnails wide keeps to the essentials.
-            readonly property bool narrow: rowItem.width < 460
+            clip: true
+            // A tile too small for the long labels keeps to the essentials.
+            // Tiles are made wide enough for their header (see rowsFor), so
+            // the title elides only in a library narrower than it.
+            readonly property bool narrow: rowItem.entry.narrow !== undefined ? rowItem.entry.narrow : rowItem.width < 460
             Txt {
                 text: rowItem.entry.title || ""
                 font.bold: true
                 color: rowItem.entry.kind === "draft" ? ink : subtle
+                // Whole pixels: a layout rounding 62.4 down to 62 would elide it.
+                Layout.fillWidth: true
+                Layout.preferredWidth: Math.ceil(implicitWidth)
+                Layout.maximumWidth: Math.ceil(implicitWidth)
+                Layout.minimumWidth: Math.min(implicitWidth, 24)
             }
             // The count, unless they are all orphans and the next says so.
             Txt {
@@ -1517,17 +1790,16 @@ ApplicationWindow {
                 visible: orphanCount < (rowItem.entry.count || 0)
                 text: (rowItem.entry.count || 0) + (rowItem.entry.kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")
                 color: subtle
+                Layout.preferredWidth: Math.ceil(implicitWidth)
             }
             Txt {
-                Layout.fillWidth: true
-                Layout.minimumWidth: implicitWidth
                 visible: (rowItem.entry.orphans || []).length > 0
                 text: (rowItem.entry.orphans || []).length + (parent.narrow ? " orphaned" : " orphaned · suggested for deletion")
                 color: subtle
+                Layout.preferredWidth: Math.ceil(implicitWidth)
             }
             Item {
                 Layout.fillWidth: true
-                visible: !(rowItem.entry.orphans || []).length
             }
             Btn {
                 objectName: "fold-" + (rowItem.entry.key || "")
@@ -1535,15 +1807,6 @@ ApplicationWindow {
                 implicitHeight: 22
                 text: rowItem.entry.hidden ? "+" + rowItem.entry.hidden + " more" : "Less"
                 onClicked: toggleSection(rowItem.entry.key)
-            }
-            Btn {
-                objectName: "select-orphans"
-                visible: live && (rowItem.entry.orphans || []).length > 0
-                implicitHeight: 22
-                text: parent.narrow ? "Select" : "Select orphans"
-                ToolTip.visible: hovered && parent.narrow
-                ToolTip.text: "Select the orphans, suggested for deletion"
-                onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
             }
         }
         Row {
@@ -1668,6 +1931,9 @@ ApplicationWindow {
                                             themeIndex = themes.indexOf(modelData.theme);
                                         view = 0;
                                     } else {
+                                        // Picking a main in step 1: a second click clears it.
+                                        if (companionStep === 1)
+                                            setCompanionPick(companionPick === imageIndex ? -1 : imageIndex);
                                         choose(imageIndex);
                                         view = 1;
                                     }
@@ -1966,28 +2232,29 @@ ApplicationWindow {
                             width: controls.availableWidth
                             spacing: 12
                             Art {
-                                visible: mode !== 0
+                                visible: mode !== 0 && companionStep !== 2
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 120
                                 art: sourceArt
                                 fillMode: Image.PreserveAspectFit
                             }
                             Section {
-                                visible: mode !== 0
+                                visible: mode !== 0 && companionStep !== 2
                                 text: label(sourceArt)
                             }
                             Pick {
                                 id: relations
-                                visible: mode === 2
+                                visible: mode === 2 && companionStep !== 2
                                 Layout.fillWidth: true
-                                model: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
+                                model: relationNames
                                 currentIndex: relationship
                                 onActivated: i => relationship = i
                             }
                             RowLayout {
+                                visible: companionStep !== 2
                                 Layout.fillWidth: true
                                 Section {
-                                    text: mode === 0 ? "Scene" : "Direction"
+                                    text: companionOutput && mode === 0 ? "Main image" : mode === 0 ? "Scene" : "Direction"
                                 }
                                 Btn {
                                     id: surprise
@@ -1999,6 +2266,7 @@ ApplicationWindow {
                                 }
                             }
                             TextArea {
+                                visible: companionStep !== 2
                                 id: scene
                                 objectName: "sceneField"
                                 Layout.fillWidth: true
@@ -2024,6 +2292,7 @@ ApplicationWindow {
                                 }
                             }
                             RowLayout {
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 Section {
                                     text: "References"
@@ -2035,6 +2304,7 @@ ApplicationWindow {
                                 }
                             }
                             Flow {
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 spacing: 6
                                 Repeater {
@@ -2092,8 +2362,10 @@ ApplicationWindow {
                                 }
                             }
                             Rule {
+                                visible: companionStep !== 2 && !companionOptions
                             }
                             RowLayout {
+                                visible: companionStep !== 2 && !companionOptions
                                 Layout.fillWidth: true
                                 Section {
                                     text: "Theme influence"
@@ -2104,6 +2376,7 @@ ApplicationWindow {
                                 }
                             }
                             Slider {
+                                visible: companionStep !== 2 && !companionOptions
                                 id: influence
                                 value: .8
                                 Layout.fillWidth: true
@@ -2132,15 +2405,248 @@ ApplicationWindow {
                                 text: "Output"
                             }
                             Pick {
+                                objectName: "output-pick"
                                 Layout.fillWidth: true
-                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
-                                currentIndex: target
-                                onActivated: i => target = i
+                                // The last entry makes a companion set across the screens.
+                                model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h)).concat(screens.length > 1 ? ["Companion set · " + screens.length + " screens"] : [])
+                                currentIndex: companionOutput ? screens.length : target
+                                onActivated: i => chooseOutput(i)
+                            }
+                            // Companion set: where the main goes, then the main
+                            // itself, then a prompt for each other screen.
+                            ColumnLayout {
+                                id: companionPanel
+                                objectName: "companion-panel"
+                                visible: companionOutput && !!companionFlow
+                                readonly property string stage: companionFlow ? companionFlow.stage : ""
+                                Layout.fillWidth: true
+                                spacing: 8
+                                // Where the flow is: 1 options, 2 the main, 3 companions.
+                                RowLayout {
+                                    objectName: "companion-steps"
+                                    Layout.fillWidth: true
+                                    spacing: 4
+                                    // One line each, on one baseline, every bar level.
+                                    Repeater {
+                                        model: ["Main", "Companions"]
+                                        Item {
+                                            required property string modelData
+                                            required property int index
+                                            Layout.fillWidth: true
+                                            Layout.preferredWidth: 1
+                                            implicitHeight: 26
+                                            objectName: "companion-step-" + (index + 1)
+                                            // A finished step can be gone back to.
+                                            readonly property bool reachable: companionStep > index + 1 && companionPanel.stage !== "making"
+                                            MouseArea {
+                                                id: stepTouch
+                                                anchors.fill: parent
+                                                enabled: parent.reachable
+                                                hoverEnabled: true
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                ToolTip.visible: enabled && containsMouse
+                                                ToolTip.delay: 500
+                                                ToolTip.text: "Back to the main: pick another option, or make new ones"
+                                                onClicked: companionGoTo(parent.index + 1)
+                                            }
+                                            Txt {
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.verticalCenterOffset: -2
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                font.pixelSize: 11
+                                                font.bold: companionStep === parent.index + 1
+                                                color: companionStep === parent.index + 1 || stepTouch.containsMouse && parent.reachable ? highlight : companionStep > parent.index + 1 ? ink : subtle
+                                                font.underline: stepTouch.containsMouse && parent.reachable
+                                                // A done step's tick takes the place of its number.
+                                                text: (companionStep > parent.index + 1 ? "✓" : parent.index + 1) + " " + parent.modelData
+                                            }
+                                            Rectangle {
+                                                anchors.bottom: parent.bottom
+                                                width: parent.width
+                                                height: 2
+                                                color: companionStep === parent.index + 1 ? highlight : line
+                                            }
+                                        }
+                                    }
+                                }
+                                Item {
+                                    implicitHeight: 2
+                                }
+                                RowLayout {
+                                    visible: companionStep === 1
+                                    Layout.fillWidth: true
+                                    Txt {
+                                        text: "Main goes on"
+                                        color: subtle
+                                    }
+                                    Pick {
+                                        objectName: "companion-main-screen"
+                                        Layout.fillWidth: true
+                                        model: screens.map(m => m.name + "   " + Math.round(m.w) + " × " + Math.round(m.h))
+                                        currentIndex: target
+                                        onActivated: i => {
+                                            target = i;
+                                            companionFlow = Object.assign({}, companionFlow, {screen: i});
+                                        }
+                                    }
+                                }
+                                Txt {
+                                    objectName: "companion-guide"
+                                    visible: companionStep === 1
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: companionOptions
+                                          ? "Step 1 of 2: Click “Make main” on the option you like best (on the right). It goes on " + screens[target].name + "; then you describe the companion for " + companionSlots(target).map(slotScreens).join(" and ") + "."
+                                          : "Step 1 of 2: Describe the main image in the box above and press Generate options. They appear on the right, sized for " + screens[target].name + "."
+                                }
+                                // Any library image can be the main too.
+                                Txt {
+                                    visible: companionStep === 1
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    color: subtle
+                                    font.pixelSize: 12
+                                    text: companionPick < 0 ? "Or use one you already have: click it in the Background Library." : "Or use the one you picked from the library (click it again, × or Esc to clear):"
+                                }
+                                RowLayout {
+                                    objectName: "companion-pick"
+                                    visible: companionPick >= 0
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Art {
+                                        Layout.preferredWidth: 64
+                                        Layout.preferredHeight: 40
+                                        art: Math.max(0, companionPick)
+                                        Btn {
+                                            objectName: "clear-pick"
+                                            anchors.top: parent.top
+                                            anchors.right: parent.right
+                                            implicitWidth: 18
+                                            implicitHeight: 18
+                                            leftPadding: 0
+                                            rightPadding: 0
+                                            text: "×"
+                                            ToolTip.visible: hovered
+                                            ToolTip.text: "Clear"
+                                            background: Rectangle {
+                                                color: bg
+                                                border.color: line
+                                            }
+                                            onClicked: setCompanionPick(-1)
+                                        }
+                                    }
+                                    Btn {
+                                        objectName: "use-as-main"
+                                        Layout.fillWidth: true
+                                        text: companionPick >= 0 ? "Make “" + label(companionPick) + "” the main" : ""
+                                        onClicked: useAsMain(companionPick)
+                                    }
+                                }
+                                Txt {
+                                    visible: companionStep === 2
+                                    Layout.fillWidth: true
+                                    wrapMode: Text.Wrap
+                                    text: companionPanel.stage === "making"
+                                          ? "Making the companions. They're saved with the main as a set when they're done."
+                                          : "Step 2 of 2: Describe what " + companionSlots(companionFlow ? companionFlow.screen : target).map(slotScreens).join(" and ") + " should show (it starts as the main's scene), then press Generate companions."
+                                }
+                                // The main, once chosen.
+                                RowLayout {
+                                    objectName: "companion-main"
+                                    visible: companionStep === 2
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Art {
+                                        Layout.preferredWidth: 96
+                                        Layout.preferredHeight: 60
+                                        art: companionFlow && companionFlow.main >= 0 ? companionFlow.main : selected
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Txt {
+                                            Layout.fillWidth: true
+                                            font.bold: true
+                                            text: companionFlow && companionFlow.main >= 0 ? "Main: " + screens[companionFlow.screen].name : ""
+                                        }
+                                        Txt {
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            color: subtle
+                                            font.pixelSize: 12
+                                            text: companionFlow && companionFlow.main >= 0 ? label(companionFlow.main) : ""
+                                        }
+                                    }
+                                    ColumnLayout {
+                                        spacing: 0
+                                        Btn {
+                                            objectName: "change-main"
+                                            visible: companionPanel.stage === "prompts"
+                                            text: "Change main"
+                                            onClicked: companionBack()
+                                        }
+                                        Btn {
+                                            objectName: "start-over"
+                                            visible: companionPanel.stage === "prompts"
+                                            text: "Start over"
+                                            onClicked: companionRestart()
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: companionPanel.stage === "prompts" || companionPanel.stage === "making" ? companionFlow.slots : []
+                                    ColumnLayout {
+                                        required property var modelData
+                                        required property int index
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Txt {
+                                            text: "Companion · " + slotScreens(modelData.screen) + "   " + Math.round(screens[modelData.screen].w) + " × " + Math.round(screens[modelData.screen].h)
+                                            color: subtle
+                                        }
+                                        // The Companion panel's choices, for this screen.
+                                        Pick {
+                                            objectName: "companion-relation-" + index
+                                            Layout.fillWidth: true
+                                            enabled: companionPanel.stage === "prompts"
+                                            model: relationNames
+                                            currentIndex: modelData.relation || 0
+                                            onActivated: i => {
+                                                if (companionFlow && companionFlow.slots[index])
+                                                    companionFlow.slots[index].relation = i;
+                                            }
+                                        }
+                                        TextArea {
+                                            id: slotScene
+                                            objectName: "companion-scene-" + index
+                                            Layout.fillWidth: true
+                                            Layout.preferredHeight: 70
+                                            readOnly: companionPanel.stage !== "prompts"
+                                            color: ink
+                                            placeholderTextColor: subtle
+                                            wrapMode: TextEdit.Wrap
+                                            padding: 8
+                                            placeholderText: "Describe this screen's companion…"
+                                            text: modelData.scene
+                                            // The slot keeps what is typed; the list isn't
+                                            // replaced, so the field isn't reset.
+                                            onTextChanged: if (companionFlow && companionFlow.slots[index]) companionFlow.slots[index].scene = text
+                                            background: Rectangle {
+                                                color: panel
+                                                border.color: slotScene.activeFocus ? highlight : line
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             RowLayout {
+                                visible: !(companionOutput && companionFlow && companionFlow.stage !== "main")
                                 Layout.fillWidth: true
                                 Section {
-                                    text: "Images"
+                                    text: companionOutput ? "Main options" : "Images"
                                 }
                                 Repeater {
                                     model: 4
@@ -2196,7 +2702,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 38
                         primary: true
-                        text: (mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
+                        text: companionOutput && companionFlow && companionFlow.stage !== "main" ? "Generate companions · " + companionFlow.slots.length + "    Ctrl ↵" : (companionOutput ? "Generate options" : mode === 2 ? "Generate companion" : "Generate") + " · " + count + "    Ctrl ↵"
                         onClicked: generate()
                     }
                     Txt {
@@ -2660,6 +3166,7 @@ ApplicationWindow {
                                         color: modelData.state === "pending" ? ink : subtle
                                     }
                                     Art {
+                                        id: cellArt
                                         visible: modelData.art >= 0
                                         anchors.fill: parent
                                         anchors.margins: 5
@@ -2672,6 +3179,22 @@ ApplicationWindow {
                                         enabled: modelData.art >= 0
                                         onClicked: choose(modelData.art)
                                         onDoubleClicked: view = 1
+                                    }
+                                    Btn {
+                                        objectName: "use-as-main-" + index
+                                        visible: companionPicking && modelData.art >= 0
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.bottom: parent.bottom
+                                        // On the picture, not in the letterboxing.
+                                        anchors.bottomMargin: Math.max(14, (parent.height - cellArt.paintedHeight * cellArt.scale) / 2 + 14)
+                                        primary: true
+                                        text: "Make main"
+                                        // Solid, so it reads over any picture.
+                                        background: Rectangle {
+                                            color: parent.down ? ink : parent.hovered ? Qt.tint(bg, Qt.alpha(highlight, .25)) : bg
+                                            border.color: highlight
+                                        }
+                                        onClicked: useAsMain(modelData.art)
                                     }
                                 }
                             }
@@ -2686,6 +3209,7 @@ ApplicationWindow {
                                     clip: true
                                     border.color: selected === modelData ? highlight : "transparent"
                                     Art {
+                                        id: sampleArt
                                         anchors.fill: parent
                                         anchors.margins: 5
                                         art: modelData
@@ -2696,6 +3220,20 @@ ApplicationWindow {
                                         anchors.fill: parent
                                         onClicked: choose(modelData)
                                         onDoubleClicked: view = 1
+                                    }
+                                    Btn {
+                                        visible: companionPicking
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.bottom: parent.bottom
+                                        anchors.bottomMargin: Math.max(14, (parent.height - sampleArt.paintedHeight * sampleArt.scale) / 2 + 14)
+                                        primary: true
+                                        text: "Make main"
+                                        // Solid, so it reads over any picture.
+                                        background: Rectangle {
+                                            color: parent.down ? ink : parent.hovered ? Qt.tint(bg, Qt.alpha(highlight, .25)) : bg
+                                            border.color: highlight
+                                        }
+                                        onClicked: useAsMain(modelData)
                                     }
                                 }
                             }
@@ -2714,9 +3252,11 @@ ApplicationWindow {
                         }
                         Btn {
                             enabled: !pendingGrid
-                            text: view === 0 ? "Reset" : "Stage"
+                            text: view === 0 ? "Reset" : companionPicking ? "Make main" : "Stage"
                             onClicked: {
-                                if (view === 0) {
+                                if (view !== 0 && companionPicking) {
+                                    useAsMain(selected);
+                                } else if (view === 0) {
                                     staged = applied.slice();
                                     choose(staged[target]);
                                 } else
@@ -2852,9 +3392,33 @@ ApplicationWindow {
                             leftPadding: 12
                             rightPadding: 4
                         }
+                        // Some picks Oma Easel won't delete: it didn't make them.
+                        Txt {
+                            objectName: "picked-locked"
+                            readonly property int locked: picked.filter(i => !canTrash(i) && !canDelete(i)).length
+                            visible: picked.length > 0 && filter !== 3 && locked > 0
+                            text: locked === picked.length ? "· locked, not made by Oma Easel"
+                                                            : "· " + locked + " locked, not made by Oma Easel"
+                            color: subtle
+                        }
+                        // Once picking, every orphan in view in one go.
                         Btn {
+                            objectName: "pick-orphans"
+                            readonly property var more: orphans.filter(i => matching.includes(i) && !picked.includes(i))
+                            visible: picked.length > 0 && filter !== 3 && more.length > 0
+                            text: "+ " + more.length + " orphaned"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: "Also select the orphans: drafts never saved to a theme, suggested for deletion"
+                            onClicked: picked = [...new Set(picked.concat(more))]
+                        }
+                        Btn {
+                            objectName: "clear-picked"
                             visible: picked.length > 0 && filter !== 3
                             text: "Clear"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: "Clear the selection · Esc"
                             onClicked: picked = []
                         }
                         Btn {
@@ -3152,24 +3716,9 @@ ApplicationWindow {
                 ]);
                 return;
             }
-            const result = desktop.saveSet(themeName, setName.text, assignments(staged));
-            if (!result.ok) {
+            const set = saveStaged(setName.text, "");
+            if (!set)
                 applyAfterSave = false;
-                notify(result.message);
-                return;
-            }
-            // What went into the set is chosen, no longer an orphan.
-            let c = Object.assign({}, chosen);
-            staged.forEach(i => c[pics[i]] = true);
-            chosen = c;
-            const fresh = result.files.filter(f => !pics.includes(f));
-            addedOrigins = addedOrigins.concat(fresh.map(() => themeName));
-            added = added.concat(fresh);
-            const set = toSet(result.set);
-            sets = sets.filter(s => s.name !== setName.text || s.theme !== themeName).concat(set ? [set] : []);
-            if (set)
-                staged = set.items.slice();
-            notify(result.message);
             if (applyAfterSave) {
                 applyAfterSave = false;
                 if (set)
@@ -3391,12 +3940,17 @@ ApplicationWindow {
         target: making ? studio : null
         function onCandidatesChanged() {
             refreshCells();
+            checkCompanions();
         }
         function onHistoryChanged() {
             refreshHistory();
+            checkCompanions();
         }
         function onMessageChanged() {
-            if (studio.message)
+            // Picking a main, the batch's "Keep the ones you like" says the wrong thing.
+            if (studio.message && companionPicking && !studio.busy && results.length)
+                notify("Options ready · click “Make main” on the one you want");
+            else if (studio.message)
                 notify(studio.message);
         }
         function onSelectCandidate(i) {
