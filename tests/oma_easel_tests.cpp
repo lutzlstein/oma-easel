@@ -5,6 +5,7 @@
 #include <QImageReader>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJSValue>
@@ -1883,6 +1884,32 @@ private slots:
         QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
         QVERIFY(QFileInfo::exists(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
         qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The renderer's install runs on its own thread while the library
+    // claims its files; neither loses the other's.
+    void claimsFromTwoThreadsAreAllKept()
+    {
+        QTemporaryDir dir;
+        QStringList left, right;
+        for (int i = 0; i < 40; ++i) {
+            left << dir.filePath(QString("l%1.png").arg(i));
+            right << dir.filePath(QString("r%1.png").arg(i));
+            write(left.last(), "x");
+            write(right.last(), "x");
+        }
+        const QString data = dir.filePath("data");
+        QThread *thread = QThread::create([&] {
+            for (const QString &file : right)
+                Ownership(data).claim(file);
+        });
+        thread->start();
+        for (const QString &file : left)
+            Ownership(data).claim(file);
+        thread->wait();
+        delete thread;
+        for (const QString &file : left + right)
+            QVERIFY2(Ownership(data).owns(file), qPrintable(file));
     }
 
     // Files from before the list are claimed only where Oma Easel's own
