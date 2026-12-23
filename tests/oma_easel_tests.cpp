@@ -27,6 +27,7 @@
 #include "rendererplugin.h"
 #include "screens.h"
 #include "thumbnails.h"
+#include "ownership.h"
 #include "studio.h"
 #include "themelibrary.h"
 
@@ -1064,6 +1065,7 @@ private slots:
         RendererPlugin::Options options;
         options.bundled = bundled;
         options.installed = installed;
+        options.data = dir.filePath("data");
         options.commands = {dir.filePath("omarchy"), dir.filePath("omarchy-shell")};
         auto calls = [&] {
             QFile file(log);
@@ -1281,7 +1283,11 @@ private slots:
         QVERIFY2(kept, qPrintable(error));
         QCOMPARE(QFileInfo(kept->exported).fileName(), QString("2-golden-canyons-dusk.webp"));
         QCOMPARE(library.nameOf(kept->exported), QString("Golden Canyons at Dusk"));
+        // A version Save set copied in, and a file of the user's that shares
+        // the name in another shape's folder.
         write(paths.userBackgrounds + "/nord/9x16/2-golden-canyons-dusk.png", "x");
+        Ownership(paths.data).claim(paths.userBackgrounds + "/nord/9x16/2-golden-canyons-dusk.png");
+        write(paths.userBackgrounds + "/nord/4x3/2-golden-canyons-dusk.png", "mine");
         write(paths.data + "/sets.json", "[{\"background\": \"" + QUrl::fromLocalFile(QFileInfo(kept->exported).canonicalFilePath()).toString().toUtf8() + "\"}]");
 
         // A theme background is renamed on disk with its version and master.
@@ -1293,6 +1299,9 @@ private slots:
         QVERIFY(QFileInfo::exists(renamed));
         QVERIFY(!QFileInfo::exists(exported));
         QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9x16/2-canyon-morning.png"));
+        // The user's file keeps its name.
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/2-golden-canyons-dusk.png"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/2-canyon-morning.png"));
         QVERIFY(QFileInfo::exists(paths.data + "/nord/2-canyon-morning.png"));
         QFile record(paths.data + "/nord/2-canyon-morning.json");
         QVERIFY(record.open(QIODevice::ReadOnly));
@@ -1326,6 +1335,7 @@ private slots:
         QString error;
         const QString earlier = Library(paths).createBatch("nord", {{"scene", "Misty harbor"}, {"backend", "codex"}}, &error);
         QVERIFY(image.save(Library::candidatePath(earlier, 0)));
+        Ownership(paths.data).claim(Library::candidatePath(earlier, 0));
 
         Studio::Options options;
         options.detectBackends = false;
@@ -1598,6 +1608,8 @@ private slots:
         const QString added = paths.userBackgrounds + "/nord/2-dune.png";
         QVERIFY(image.save(shipped));
         QVERIFY(image.save(added));
+        // Copied in by Oma Easel (Save set), so it may go.
+        Ownership(paths.data).claim(added);
         const QString url = QUrl::fromLocalFile(QFileInfo(added).canonicalFilePath()).toString();
         auto saveSets = [&] {
             QJsonArray records;
@@ -1635,14 +1647,287 @@ private slots:
         // A background shipped with the theme is never deleted.
         QVERIFY(!desktop.deleteBackground(QUrl::fromLocalFile(shipped).toString()).value("ok").toBool());
         QVERIFY(QFileInfo::exists(shipped));
-        // Deleting a background drops the sets that show it.
+        // A file the user put there by hand stays, and so do its sets.
         QVERIFY(image.save(added));
+        saveSets();
+        result = desktop.deleteSet("nord", "Dune", true);
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{"Other"});
+        result = desktop.deleteBackground(url);
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(result.value("message").toString().contains("wasn't made by Oma Easel"));
+        QVERIFY(QFileInfo::exists(added));
+        QCOMPARE(setNames(), QStringList{"Other"});
+        // Deleting a background drops the sets that show it.
+        Ownership(paths.data).claim(added);
         saveSets();
         result = desktop.deleteBackground(url);
         QVERIFY(result.value("ok").toBool());
         QVERIFY(!QFileInfo::exists(added));
         QCOMPARE(setNames(), QStringList{});
         qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The bug: the active theme's backgrounds were listed from Omarchy's copy
+    // of it in the state folder, which the next theme replaces; after a
+    // switch they were all "missing", and the theme showed 0 images.
+    void activeThemeBackgroundsOutliveASwitch()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        const QString state = QFileInfo(paths.currentThemeName).absolutePath();
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkCyan);
+        for (const QString &theme : {"lumon", "nord"}) {
+            write(paths.stockThemes + "/" + theme + "/colors.toml", "accent = \"#81a1c1\"\n");
+            QDir().mkpath(paths.stockThemes + "/" + theme + "/backgrounds");
+            for (const QString &name : {"01-a.png", "02-b.png"})
+                QVERIFY(image.save(paths.stockThemes + "/" + theme + "/backgrounds/" + theme + "-" + name));
+        }
+        // What omarchy-theme-set leaves: a copy of the theme and a link to
+        // one of its backgrounds.
+        auto setTheme = [&](const QString &theme) {
+            QDir(state + "/theme").removeRecursively();
+            QDir().mkpath(state + "/theme/backgrounds");
+            QFile::copy(paths.stockThemes + "/" + theme + "/colors.toml", state + "/theme/colors.toml");
+            for (const QString &name : QDir(paths.stockThemes + "/" + theme + "/backgrounds").entryList(QDir::Files))
+                QFile::copy(paths.stockThemes + "/" + theme + "/backgrounds/" + name, state + "/theme/backgrounds/" + name);
+            QFile::remove(state + "/background");
+            QFile::link(state + "/theme/backgrounds/" + theme + "-01-a.png", state + "/background");
+            write(paths.currentThemeName, theme.toUtf8() + "\n");
+        };
+        setTheme("lumon");
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+        const QStringList images = data.value("images").toStringList();
+        const QStringList origins = data.value("origins").toStringList();
+        QStringList lumon;
+        for (int i = 0; i < images.size(); ++i)
+            if (origins.at(i) == "lumon")
+                lumon << QUrl(images.at(i)).toLocalFile();
+        QCOMPARE(lumon.size(), 2);
+        for (const QString &path : lumon)
+            QVERIFY2(path.startsWith(QFileInfo(paths.stockThemes).canonicalFilePath() + "/lumon/backgrounds/"), qPrintable(path));
+
+        // Switching theme replaces the copy; lumon's images are all still there.
+        setTheme("nord");
+        for (const QString &path : lumon)
+            QVERIFY2(QFileInfo(path).isFile(), qPrintable(path));
+        QVERIFY(QFileInfo(paths.stockThemes + "/lumon/backgrounds/lumon-01-a.png").isFile());
+    }
+
+    // Oma Easel touches only files on its list, as they were made.
+    void onlyFilesOmaEaselMadeCanGo()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const QString data = dir.filePath("data");
+        const QString folder = dir.filePath("backgrounds");
+        QDir().mkpath(folder);
+        Ownership ownership(data);
+        auto file = [&](const QString &name, const QByteArray &bytes = "x") {
+            write(folder + "/" + name, bytes);
+            return folder + "/" + name;
+        };
+        const QString mine = file("mine.png"), made = file("made.png");
+        ownership.claim(made);
+        QString why;
+
+        // Not on the list: every operation refuses and the file stays.
+        QVERIFY(!ownership.owns(mine, &why));
+        QVERIFY(why.contains("wasn't made by Oma Easel"));
+        QVERIFY(!ownership.trash(mine, &why));
+        QVERIFY(!ownership.remove(mine, &why));
+        QVERIFY(!ownership.rename(mine, folder + "/moved.png", &why));
+        QVERIFY(!ownership.mayWrite(mine, &why));
+        QVERIFY(QFileInfo::exists(mine) && !QFileInfo::exists(folder + "/moved.png"));
+        // A file of the user's is never replaced by a rename either.
+        QVERIFY(!ownership.rename(made, mine, &why));
+        QCOMPARE(QFile(mine).size(), qint64(1));
+        QVERIFY(QFileInfo::exists(made));
+
+        // A symlink to someone else's file, or a path that climbs out with
+        // "..", is judged by the file it reaches.
+        const QString outside = dir.filePath("elsewhere.png");
+        write(outside, "theirs");
+        QVERIFY(QFile::link(outside, folder + "/link.png"));
+        ownership.claim(folder + "/link.png");  // claims what it points at
+        write(outside, "theirs, edited");       // then the user changes it
+        QVERIFY(!ownership.trash(folder + "/link.png", &why));
+        QVERIFY(why.contains("changed"));
+        QVERIFY(QFileInfo::exists(outside));
+        const QString other = dir.filePath("other.png");
+        write(other, "theirs");
+        QVERIFY(QFile::link(other, folder + "/sneaky.png"));
+        QVERIFY(!ownership.trash(folder + "/sneaky.png", &why));
+        QVERIFY(!ownership.trash(folder + "/../other.png", &why));
+        QVERIFY(QFileInfo::exists(other));
+        // A symlink planted where Oma Easel would write is not written through.
+        QVERIFY(!ownership.mayWrite(folder + "/sneaky.png", &why));
+
+        // Changed since Oma Easel made it: the user's now.
+        const QString edited = file("edited.png");
+        ownership.claim(edited);
+        QTest::qWait(20);
+        write(edited, "edited by hand");
+        QVERIFY(!ownership.owns(edited, &why));
+        QVERIFY(!ownership.trash(edited, &why));
+        QVERIFY(QFileInfo::exists(edited));
+
+        // What Oma Easel made can be renamed and deleted.
+        QVERIFY(ownership.owns(made));
+        QVERIFY(ownership.rename(made, folder + "/renamed.png", &why));
+        QVERIFY(ownership.owns(folder + "/renamed.png"));
+        QVERIFY(!ownership.owns(made));
+        QVERIFY(ownership.trash(folder + "/renamed.png", &why));
+        QVERIFY(!QFileInfo::exists(folder + "/renamed.png"));
+        const QString scratch = file("scratch.png");
+        ownership.claim(scratch);
+        QVERIFY(ownership.remove(scratch, &why));
+        QVERIFY(!QFileInfo::exists(scratch));
+        // Gone from the list too: a new file by that name is the user's.
+        write(scratch, "x");
+        QVERIFY(!ownership.owns(scratch));
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    // The app's own deletes go through the list: library trash, theme
+    // backgrounds, versions replaced by a new one, and exports.
+    void appDeletesOnlyWhatItMade()
+    {
+        if (QStandardPaths::findExecutable("magick").isEmpty())
+            QSKIP("ImageMagick is not installed.");
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const Library library(paths);
+        QString error;
+        auto url = [](const QString &path) { return QUrl::fromLocalFile(QFileInfo(path).canonicalFilePath()).toString(); };
+
+        // A file the user dropped in the artwork folder isn't trashed.
+        const QString batch = library.createBatch("nord", {{"scene", "Fjord"}, {"backend", "codex"}}, &error);
+        QVERIFY(image.save(batch + "/dropped.png"));
+        QVariantMap result = desktop.trash(url(batch + "/dropped.png"));
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(batch + "/dropped.png"));
+        // A candidate Oma Easel generated is.
+        QVERIFY(image.save(Library::candidatePath(batch, 0)));
+        Ownership(paths.data).claim(Library::candidatePath(batch, 0));
+        QVERIFY(desktop.owns(url(Library::candidatePath(batch, 0))));
+        QVERIFY(desktop.trash(url(Library::candidatePath(batch, 0))).value("ok").toBool());
+        QVERIFY(!QFileInfo::exists(Library::candidatePath(batch, 0)));
+
+        // Keeping one claims its master, record and export.
+        QVERIFY(image.save(Library::candidatePath(batch, 1)));
+        Ownership(paths.data).claim(Library::candidatePath(batch, 1));
+        const auto theme = ThemeLibrary(paths).load("nord");
+        const auto kept = library.keep(Library::candidatePath(batch, 1), *theme, Target{120, 50, {}}, "Dune", &error);
+        QVERIFY2(kept, qPrintable(error));
+        for (const QString &path : {kept->master, kept->sidecar, kept->exported})
+            QVERIFY2(Ownership(paths.data).owns(path), qPrintable(path));
+        // A background the user put in the theme's folder can't be deleted.
+        QVERIFY(image.save(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        result = desktop.deleteBackground(url(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(!result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        // Nor renamed on disk; only the name Oma Easel shows changes.
+        result = desktop.rename(url(paths.userBackgrounds + "/nord/9-by-hand.png"), "Lovely");
+        QVERIFY(result.value("ok").toBool());
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(!QFileInfo::exists(paths.userBackgrounds + "/nord/9-lovely.png"));
+
+        // A new version doesn't replace a file of the user's at its path.
+        QDir().mkpath(paths.userBackgrounds + "/nord/9x16");
+        const QString base = QFileInfo(kept->exported).completeBaseName();
+        const QString theirs = paths.userBackgrounds + "/nord/9x16/" + base + ".png";
+        write(theirs, "theirs");
+        QVERIFY(!library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported));
+        QCOMPARE(QFile(theirs).size(), qint64(6));
+        // Without it in the way, the version is made, and a later one
+        // replaces it.
+        QFile::remove(theirs);
+        auto version = library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported);
+        QVERIFY2(version, qPrintable(error));
+        version = library.keep(Library::candidatePath(batch, 1), *theme, Target{50, 90, {}}, {}, &error, {}, kept->exported);
+        QVERIFY2(version, qPrintable(error));
+        QVERIFY(QFileInfo::exists(version->exported));
+
+        // Exporting never writes over a file that isn't Oma Easel's.
+        const QString foreign = paths.userBackgrounds + "/nord/foreign.webp";
+        write(foreign, "theirs");
+        QVERIFY(!library.exportImage(kept->master, foreign, Target{120, 50, {}}, {}, &error));
+        QCOMPARE(QFile(foreign).size(), qint64(6));
+
+        // Deleting the kept background takes what Oma Easel made with it,
+        // and leaves a file of the user's beside it.
+        QDir().mkpath(paths.userBackgrounds + "/nord/4x3");
+        QVERIFY(image.save(paths.userBackgrounds + "/nord/4x3/" + base + ".png"));
+        result = desktop.deleteBackground(url(kept->exported));
+        QVERIFY2(result.value("ok").toBool(), qPrintable(result.value("message").toString()));
+        QVERIFY(!QFileInfo::exists(kept->exported) && !QFileInfo::exists(kept->master) && !QFileInfo::exists(version->exported));
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/4x3/" + base + ".png"));
+        QVERIFY(QFileInfo::exists(paths.userBackgrounds + "/nord/9-by-hand.png"));
+        QVERIFY(QFileInfo::exists(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        qunsetenv("XDG_DATA_HOME");
+    }
+
+    // Files from before the list are claimed only where Oma Easel's own
+    // records prove it made them.
+    void olderFilesAreClaimedOnlyWithProof()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        const QString now = QDateTime::currentDateTime().addSecs(-5).toString(Qt::ISODate);
+        // An older generation, with no candidate list, and a candidate made after it.
+        const QString batch = paths.artwork + "/nord/20260101-000000-000";
+        write(batch + "/batch.json", QJsonDocument(QJsonObject{{"backend", "codex"}, {"createdAt", now}}).toJson());
+        write(batch + "/candidate-1.png", "x");
+        write(batch + "/notes.png", "x");
+        // A batch without a generation record proves nothing.
+        const QString loose = paths.artwork + "/nord/20260101-000001-000";
+        write(loose + "/batch.json", "{}");
+        write(loose + "/candidate-1.png", "x");
+        // A kept background's record names its export.
+        write(paths.data + "/nord/2-dune.png", "m");
+        write(paths.userBackgrounds + "/nord/2-dune.webp", "e");
+        write(paths.data + "/nord/2-dune.json",
+              QJsonDocument(QJsonObject{{"candidate", batch + "/candidate-1.png"}, {"keptAt", now},
+                                        {"exported", paths.userBackgrounds + "/nord/2-dune.webp"}}).toJson());
+        // A version Save set copied in before the list: no record.
+        write(paths.userBackgrounds + "/nord/9x16/2-dune.png", "v");
+        write(paths.userBackgrounds + "/nord/3-by-hand.png", "u");
+
+        Ownership ownership(paths.data);
+        ownership.adoptRecorded(paths.artwork);
+        QVERIFY(ownership.owns(batch + "/candidate-1.png"));
+        QVERIFY(ownership.owns(paths.data + "/nord/2-dune.png"));
+        QVERIFY(ownership.owns(paths.data + "/nord/2-dune.json"));
+        QVERIFY(ownership.owns(paths.userBackgrounds + "/nord/2-dune.webp"));
+        QVERIFY(!ownership.owns(batch + "/notes.png"));
+        QVERIFY(!ownership.owns(loose + "/candidate-1.png"));
+        QVERIFY(!ownership.owns(paths.userBackgrounds + "/nord/9x16/2-dune.png"));
+        QVERIFY(!ownership.owns(paths.userBackgrounds + "/nord/3-by-hand.png"));
+        // Once only: a file appearing later isn't adopted.
+        write(loose + "/candidate-2.png", "x");
+        write(paths.artwork + "/nord/20260101-000002-000/batch.json",
+              QJsonDocument(QJsonObject{{"backend", "codex"}, {"createdAt", now}}).toJson());
+        write(paths.artwork + "/nord/20260101-000002-000/candidate-1.png", "x");
+        ownership.adoptRecorded(paths.artwork);
+        QVERIFY(!ownership.owns(paths.artwork + "/nord/20260101-000002-000/candidate-1.png"));
     }
 
     void dashboardDropsImagesWhoseFilesWentAway()

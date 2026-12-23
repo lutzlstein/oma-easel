@@ -24,6 +24,7 @@
 
 #include "codexgenerator.h"
 #include "colormatch.h"
+#include "ownership.h"
 #include "keystore.h"
 #include "promptbuilder.h"
 
@@ -990,6 +991,9 @@ void Studio::jobEnded(Generator *generator, bool ok, const QString &error) {
     for (int i = 0; i < m_jobs.size(); ++i) {
         if (m_jobs.at(i).generator != generator)
             continue;
+        // What Oma Easel made is on its list, so it may later delete it.
+        if (ok)
+            Ownership(m_paths.data).claim(m_jobs.at(i).path);
         // A companion takes on its main's tint before anyone sees it, off
         // the UI thread (a large image takes seconds); the job stays pending
         // until then. The image is kept either way.
@@ -1004,9 +1008,13 @@ void Studio::jobEnded(Generator *generator, bool ok, const QString &error) {
                     qWarning("%s", qPrintable(problem));
                 jobEnded(generator, true, {});
             });
-            watcher->setFuture(QtConcurrent::run([reference, path] {
+            const QString data = m_paths.data;
+            watcher->setFuture(QtConcurrent::run([reference, path, data] {
+                // Rewrites the candidate in place: only one Oma Easel made.
                 QString problem;
-                ColorMatch::transfer(reference, path, 0.85, &problem);
+                Ownership ownership(data);
+                if (ownership.mayWrite(path, &problem) && ColorMatch::transfer(reference, path, 0.85, &problem))
+                    ownership.claim(path);
                 return problem;
             }));
             return;
@@ -1121,7 +1129,9 @@ void Studio::discard(int index) {
         endPreview();
     // A kept candidate's master and export stay; only the cached copy goes.
     const QString path = m_candidates.at(index).path;
-    QFile::remove(path);
+    QString refused;
+    if (!Ownership(m_paths.data).remove(path, &refused))
+        qWarning("%s", qPrintable(refused));
     if (m_references.removeOne(path))
         emit referencesChanged();
     m_candidates.removeAt(index);
@@ -1451,6 +1461,7 @@ void Studio::importFiles(const QStringList &files) {
         setMessage(error);
         return;
     }
+    Ownership(m_paths.data).claim(imported);
     if (newBatch)
         m_candidates.clear();
     // An imported image is for whichever of the user's shapes it is closest to.

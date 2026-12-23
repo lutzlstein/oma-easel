@@ -24,7 +24,8 @@ HEADERS += \
     src/desktopbridge.h \
     src/rendererplugin.h \
     src/thumbnails.h \
-    src/colormatch.h
+    src/colormatch.h \
+    src/ownership.h
 
 SOURCES += \
     src/main.cpp \
@@ -46,6 +47,7 @@ SOURCES += \
     src/desktopbridge.cpp \
     src/rendererplugin.cpp \
     src/thumbnails.cpp \
-    src/colormatch.cpp
+    src/colormatch.cpp \
+    src/ownership.cpp
 
 RESOURCES += src/resources.qrc
