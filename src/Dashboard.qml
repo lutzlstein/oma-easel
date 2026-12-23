@@ -1073,13 +1073,18 @@ ApplicationWindow {
         applied = staged.slice();
         notify("Applied in preview only");
     }
-    function canTrash(i) {
-        return live && (kind(i) === "generated" || kind(i) === "imported");
+    // Oma Easel deletes only files it made: the desktop keeps the list.
+    function made(i) {
+        return i >= 0 && !!desktop.owns(pics[i]);
     }
-    // Backgrounds added to a theme (not shipped with it) can go too, but
-    // only once confirmed: saved sets that show them go with them.
+    function canTrash(i) {
+        return live && (kind(i) === "generated" || kind(i) === "imported") && made(i);
+    }
+    // Backgrounds Oma Easel added to a theme (not shipped with it, nor put
+    // there by hand) can go too, but only once confirmed: saved sets that
+    // show them go with them.
     function canDelete(i) {
-        return live && kind(i) === "theme";
+        return live && kind(i) === "theme" && made(i);
     }
     readonly property bool trashable: canTrash(selected) || canDelete(selected)
     // What Trash acts on: the picked images, or else the selected one.
@@ -1108,7 +1113,7 @@ ApplicationWindow {
     }
     function trashImages(list, confirmed) {
         if (list.length === 1 && !canTrash(list[0]) && !(confirmed && canDelete(list[0]))) {
-            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Theme backgrounds stay put; only generated and imported artwork can be trashed");
+            notify(kind(list[0]) === "shipped" ? "Backgrounds the theme shipped with are locked" : "Oma Easel didn't make this file, so it leaves it alone");
             return;
         }
         if (list.length === 1 && (staged.includes(list[0]) || applied.includes(list[0]))) {

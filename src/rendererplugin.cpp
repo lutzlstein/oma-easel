@@ -1,5 +1,8 @@
 #include "rendererplugin.h"
 
+#include "ownership.h"
+#include "paths.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -82,15 +85,30 @@ RendererPlugin::Result RendererPlugin::ensure(const Options &options) {
     }
 
     QDir().mkpath(installed);
+    Ownership ownership(options.data.isEmpty() ? Paths::defaults().data : options.data);
     for (const QString &name : names) {
         const QByteArray data = contents(bundled + "/" + name);
-        if (QFileInfo::exists(installed + "/" + name) && contents(installed + "/" + name) == data)
+        const QString file = installed + "/" + name;
+        // A copy just like the one Oma Easel ships is its install; it is
+        // claimed, so a later version may replace it.
+        if (QFileInfo::exists(file) && contents(file) == data) {
+            if (!ownership.owns(file))
+                ownership.claim(file);
             continue;
-        QSaveFile out(installed + "/" + name);
+        }
+        // Anything else there is replaced only if Oma Easel wrote it.
+        QString why;
+        if (!ownership.mayWrite(file, &why)) {
+            result.message = QStringLiteral("%1 Move it out of %2 to let Oma Easel install the background renderer.")
+                                 .arg(why, installed);
+            return result;
+        }
+        QSaveFile out(file);
         if (!out.open(QIODevice::WriteOnly) || out.write(data) != data.size() || !out.commit()) {
             result.message = QStringLiteral("Could not copy the background renderer to %1.").arg(installed);
             return result;
         }
+        ownership.claim(file);
         result.updated = true;
     }
 

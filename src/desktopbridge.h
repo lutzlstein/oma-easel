@@ -97,6 +97,9 @@ public:
     Q_INVOKABLE void revert();
     // Moves generated or imported artwork to the trash; anything else is
     // refused. Returns {ok, message}.
+    // Whether Oma Easel made `image` and it is unchanged: only then may it
+    // delete or rename it.
+    Q_INVOKABLE bool owns(const QString &image) const;
     Q_INVOKABLE QVariantMap trash(const QString &image);
     // Moves a background that was added to a theme (not one it shipped
     // with) to the trash: an Oma Easel export with its master, record and

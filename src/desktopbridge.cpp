@@ -19,6 +19,7 @@
 #include <algorithm>
 
 #include "library.h"
+#include "ownership.h"
 #include "rendererplugin.h"
 #include "settings.h"
 #include "themelibrary.h"
@@ -113,21 +114,54 @@ QVariantMap DesktopBridge::collect() const {
 
     // "shipped" came with the theme; "theme" was added to it afterwards
     // (by Oma Easel or by hand), in Omarchy's backgrounds folder.
+    // Files Oma Easel made before it kept a list of them, where its own
+    // records prove it.
+    Ownership(m_paths.data).adoptRecorded(m_paths.artwork);
+    // Omarchy shows the active theme from a copy in its state folder, which
+    // the next theme replaces; the theme's own folder is where its
+    // backgrounds stay, so they are listed from there.
+    auto themeFolder = [&](const QString &name) {
+        for (const QString &base : {m_paths.userThemes, m_paths.stockThemes})
+            if (!name.isEmpty() && QFileInfo(base + "/" + name).isDir())
+                return base + "/" + name;
+        return QString();
+    };
+    auto lasting = [&](const QString &path) {
+        const QString copy = canonical(state + "/theme") + "/";
+        const QString resolved = canonical(path);
+        const QString own = themeFolder(activeTheme);
+        if (!own.isEmpty() && resolved.startsWith(copy)) {
+            for (const QString &base : {m_paths.userThemes, m_paths.stockThemes}) {
+                const QString original = base + "/" + activeTheme + "/" + resolved.mid(copy.size());
+                if (QFileInfo(original).isFile())
+                    return canonical(original);
+            }
+        }
+        return resolved;
+    };
     if (QFileInfo(state + "/background").isFile()) {
-        const QString shown = canonical(state + "/background");
-        add(state + "/background", active,
+        const QString shown = lasting(state + "/background");
+        add(shown, active,
             shown.startsWith(canonical(m_paths.userBackgrounds) + "/") ? "theme"
             : shown.startsWith(canonical(m_paths.artwork) + "/")      ? "generated"
                                                                        : "shipped");
     }
-    QStringList folders{state + "/theme"};
+    // The state folder's copy only for an active theme with no folder of its own.
+    QStringList folders;
+    if (themeFolder(activeTheme).isEmpty())
+        folders << state + "/theme";
     for (const QString &base : {m_paths.userThemes, m_paths.stockThemes})
         for (const QString &entry : QDir(base).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
             folders << base + "/" + entry;
     for (const QString &folder : folders) {
         const QString name = folder == state + "/theme" ? active : QFileInfo(folder).fileName();
-        if (themes.contains(name) || !QFileInfo(folder).isDir())
+        if (!QFileInfo(folder).isDir())
             continue;
+        // A user overlay and the stock theme both add their backgrounds.
+        if (themes.contains(name)) {
+            collectFolder(folder + "/backgrounds", name, "shipped");
+            continue;
+        }
         QVariantMap palette;
         const auto colors = ThemeLibrary::readColors(folder + "/colors.toml");
         for (auto it = colors.begin(); it != colors.end(); ++it)
@@ -269,13 +303,19 @@ bool DesktopBridge::reduceMotion() const {
            && process.readAllStandardOutput().trimmed() == "false";
 }
 
+bool DesktopBridge::owns(const QString &image) const {
+    return Ownership(m_paths.data).owns(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
+}
+
 QVariantMap DesktopBridge::trash(const QString &image) {
     const QString path = canonical(QUrl(image).isLocalFile() ? QUrl(image).toLocalFile() : image);
     // Only the artwork library; theme originals and exports stay put.
     if (!path.startsWith(canonical(m_paths.artwork) + "/"))
         return {{"ok", false}, {"message", tr("Only generated and imported artwork can be moved to the trash.")}};
-    if (!QFile::moveToTrash(path))
-        return {{"ok", false}, {"message", tr("Could not move %1 to the trash.").arg(shortName(path))}};
+    // And only what Oma Easel made there.
+    QString error;
+    if (!Ownership(m_paths.data).trash(path, &error))
+        return {{"ok", false}, {"message", error}};
     return {{"ok", true}, {"message", tr("Moved %1 to the trash.").arg(shortName(path))}};
 }
 
@@ -307,6 +347,9 @@ QVariantMap DesktopBridge::deleteBackground(const QString &image) {
     const QString root = canonical(m_paths.userBackgrounds) + "/";
     if (!path.startsWith(root) || !QFileInfo(path).isFile())
         return failed(tr("Only backgrounds added to a theme can be deleted; the ones it shipped with are locked."));
+    QString why;
+    if (!Ownership(m_paths.data).owns(path, &why))
+        return failed(why);
     const QStringList parts = path.mid(root.size()).split('/');
     const QString theme = parts.value(0);
     QString error;
@@ -319,7 +362,10 @@ QVariantMap DesktopBridge::deleteBackground(const QString &image) {
             if (canonical(it.key()) == path)
                 exported = it.key();
     }
-    if (!exported.isEmpty() ? !Library(m_paths).remove(exported, theme, &error) : !(QFile::moveToTrash(path) || QFile::remove(path)))
+    // Anything else in the folder goes only if Oma Easel made it: a version
+    // it copied there. A background the user added by hand stays.
+    if (!exported.isEmpty() ? !Library(m_paths).remove(exported, theme, &error)
+                            : !Ownership(m_paths.data).trash(path, &error))
         return failed(error.isEmpty() ? tr("Could not move %1 to the trash.").arg(shortName(path)) : error);
     // Sets that showed it are gone with it.
     const QString url = QUrl::fromLocalFile(path).toString();
@@ -382,11 +428,14 @@ QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
     };
     const QString backgrounds = canonical(m_paths.userBackgrounds) + "/";
     const bool added = path.startsWith(backgrounds) && path.mid(backgrounds.size()).count('/') == 1;
+    Ownership ownership(m_paths.data);
     if (!added && !path.startsWith(canonical(m_paths.artwork) + "/"))
         return result(false, tr("Backgrounds a theme shipped with are locked."), path);
     if (!library.setName(path, wanted))
         return result(false, tr("Could not save the name."), path);
-    if (!added)
+    // Only a file Oma Easel made changes its name on disk; any other keeps
+    // its file name, and only the name Oma Easel shows changes.
+    if (!added || !ownership.owns(path))
         return result(true, wanted.isEmpty() ? tr("Name cleared.") : tr("Renamed to %1.").arg(wanted), path);
 
     // A background in a theme: its file name follows, keeping its number.
@@ -409,7 +458,7 @@ QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
     QList<QPair<QString, QString>> moves{{path, target}};
     for (const QString &shape : exports.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         const QString version = fileNamed(exports.filePath(shape), oldBase);
-        if (!version.isEmpty())
+        if (!version.isEmpty() && ownership.owns(version))
             moves.append({version, exports.filePath(shape + "/" + newBase + "." + QFileInfo(version).suffix())});
     }
     const QString theme = exports.dirName();
@@ -418,7 +467,7 @@ QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
     for (const QString &folder : QStringList{""} + masters.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
         for (const QString &extension : {".png", ".json"}) {
             const QString from = masters.filePath((folder.isEmpty() ? "" : folder + "/") + oldBase + extension);
-            if (!QFileInfo::exists(from))
+            if (!QFileInfo::exists(from) || !ownership.owns(from))
                 continue;
             const QString to = masters.filePath((folder.isEmpty() ? "" : folder + "/") + newBase + extension);
             moves.append({from, to});
@@ -427,9 +476,9 @@ QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
         }
     QList<QPair<QString, QString>> done;
     for (const auto &move : moves) {
-        if (!QFile::rename(move.first, move.second)) {
+        if (!ownership.rename(move.first, move.second, nullptr)) {
             for (auto it = done.rbegin(); it != done.rend(); ++it)
-                QFile::rename(it->second, it->first);
+                ownership.rename(it->second, it->first, nullptr);
             return result(true, tr("Renamed to %1, but the file couldn't be renamed.").arg(wanted), path);
         }
         done.append(move);
@@ -452,10 +501,16 @@ QVariantMap DesktopBridge::rename(const QString &image, const QString &name) {
         const QString after = repoint(before);
         if (after == before)
             continue;
+        // A record of Oma Easel's is rewritten only while it is unchanged,
+        // and stays on its list after.
+        const bool record = records.contains(file);
+        if (record && !ownership.owns(file))
+            continue;
         QSaveFile out(file);
         if (out.open(QIODevice::WriteOnly)) {
             out.write(after.toUtf8());
-            out.commit();
+            if (out.commit() && record)
+                ownership.claim(file);
         }
     }
     library.moveName(path, target);
@@ -482,7 +537,9 @@ bool DesktopBridge::perScreen() const {
 
 void DesktopBridge::startRenderer() {
     auto *thread = QThread::create([this] {
-        const RendererPlugin::Result result = RendererPlugin::ensure();
+        RendererPlugin::Options options;
+        options.data = m_paths.data;
+        const RendererPlugin::Result result = RendererPlugin::ensure(options);
         QMetaObject::invokeMethod(this, [this, result] {
             m_rendererMessage = result.message;
             if (!result.ready) {
@@ -621,11 +678,15 @@ bool DesktopBridge::planVersions(const Plan &plan, const QString &theme, const Q
 }
 
 bool DesktopBridge::copyAll(const QList<Copy> &copies, QString *error) const {
-    for (const Copy &copy : copies)
+    Ownership ownership(m_paths.data);
+    for (const Copy &copy : copies) {
+        // QFile::copy never replaces a file, so nothing of the user's is lost.
         if (!QDir().mkpath(QFileInfo(copy.to).absolutePath()) || !QFile::copy(copy.from, copy.to)) {
             *error = tr("Could not save %1 as %2.").arg(copy.from, copy.to);
             return false;
         }
+        ownership.claim(copy.to);
+    }
     return true;
 }
 
