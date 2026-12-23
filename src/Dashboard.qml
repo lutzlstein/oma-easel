@@ -710,10 +710,28 @@ ApplicationWindow {
         page = 1;
     }
     function companionBack() {
-        companionFlow = Object.assign({}, companionFlow, {stage: "main", main: -1});
+        companionFlow = Object.assign({}, companionFlow, {stage: "main", main: -1, generated: true});
         if (results.length)
             view = 3;
     }
+    // Back to step 1: a new main, from a new scene.
+    function companionRestart() {
+        if (!companionOutput)
+            return;
+        companionFlow = {stage: "main", screen: target, scene: "", main: -1, slots: [], paths: []};
+        page = 1;
+    }
+    // A finished step's tab goes back to it; making companions can't be left.
+    function companionGoTo(step) {
+        if (!companionFlow || companionFlow.stage === "making" || step >= companionStep)
+            return;
+        if (step === 1)
+            companionRestart();
+        else
+            companionBack();
+    }
+    // Another theme's set starts over from step 1.
+    onThemeNameChanged: if (companionFlow && companionFlow.stage !== "making") companionRestart()
     function generateCompanions() {
         const flow = companionFlow;
         if (!flow.slots.length) {
@@ -781,11 +799,11 @@ ApplicationWindow {
                 items[i] = companions[n];
         });
         staged = items;
-        companionFlow = null;
-        companionOutput = false;
         saveStaged(companionSetName(flow.scene), screens[flow.screen].name);
         choose(flow.main);
         view = 0;
+        // Ready for the next set, from step 1.
+        companionFlow = {stage: "main", screen: flow.screen, scene: "", main: -1, slots: [], paths: []};
     }
     // "Misty harbor at dawn set", or "Companion set 2" without a scene;
     // never the name of one of the theme's sets already.
@@ -2368,6 +2386,20 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             Layout.preferredWidth: 1
                                             implicitHeight: 26
+                                            objectName: "companion-step-" + (index + 1)
+                                            // A finished step can be gone back to.
+                                            readonly property bool reachable: companionStep > index + 1 && companionPanel.stage !== "making"
+                                            MouseArea {
+                                                id: stepTouch
+                                                anchors.fill: parent
+                                                enabled: parent.reachable
+                                                hoverEnabled: true
+                                                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                ToolTip.visible: enabled && containsMouse
+                                                ToolTip.delay: 500
+                                                ToolTip.text: parent.index === 0 ? "Start over: a new main from a new scene" : "Pick a different main"
+                                                onClicked: companionGoTo(parent.index + 1)
+                                            }
                                             Txt {
                                                 anchors.left: parent.left
                                                 anchors.right: parent.right
@@ -2377,7 +2409,8 @@ ApplicationWindow {
                                                 elide: Text.ElideRight
                                                 font.pixelSize: 11
                                                 font.bold: companionStep === parent.index + 1
-                                                color: companionStep === parent.index + 1 ? highlight : companionStep > parent.index + 1 ? ink : subtle
+                                                color: companionStep === parent.index + 1 || stepTouch.containsMouse && parent.reachable ? highlight : companionStep > parent.index + 1 ? ink : subtle
+                                                font.underline: stepTouch.containsMouse && parent.reachable
                                                 // A done step's tick takes the place of its number.
                                                 text: (companionStep > parent.index + 1 ? "✓" : parent.index + 1) + " " + parent.modelData
                                             }
@@ -2481,11 +2514,20 @@ ApplicationWindow {
                                             text: companionFlow && companionFlow.main >= 0 ? label(companionFlow.main) : ""
                                         }
                                     }
-                                    Btn {
-                                        objectName: "change-main"
-                                        visible: companionPanel.stage === "prompts"
-                                        text: "Change main"
-                                        onClicked: companionBack()
+                                    ColumnLayout {
+                                        spacing: 0
+                                        Btn {
+                                            objectName: "change-main"
+                                            visible: companionPanel.stage === "prompts"
+                                            text: "Change main"
+                                            onClicked: companionBack()
+                                        }
+                                        Btn {
+                                            objectName: "start-over"
+                                            visible: companionPanel.stage === "prompts"
+                                            text: "Start over"
+                                            onClicked: companionRestart()
+                                        }
                                     }
                                 }
                                 Repeater {
