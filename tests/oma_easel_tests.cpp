@@ -1957,6 +1957,154 @@ private slots:
         QVERIFY(!ownership.owns(paths.artwork + "/nord/20260101-000002-000/candidate-1.png"));
     }
 
+    // Small draft groups share a line only where their headers fit: no
+    // header runs under the next. Selecting is the check on a thumbnail;
+    // the bar then offers the orphans, Clear, and says what is locked.
+    void libraryHeadersNeverOverlapAndChecksSelect()
+    {
+        QTemporaryDir dir;
+        qputenv("XDG_DATA_HOME", dir.filePath("data-home").toUtf8());
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::darkRed);
+        QDir().mkpath(paths.stockThemes + "/nord/backgrounds");
+        QVERIFY(image.save(paths.stockThemes + "/nord/backgrounds/1-lake.png"));
+        // One-image drafts, each from a different week; the last one isn't
+        // on Oma Easel's list, so it is locked.
+        const QDateTime now = QDateTime::currentDateTime();
+        QStringList drafts;
+        for (int weeks : {2, 6, 10, 14, 19, 25}) {
+            const QString batch = paths.artwork + "/nord/" + now.addDays(-7 * weeks).toString("yyyyMMdd-HHmmss-zzz");
+            write(batch + "/batch.json", QJsonDocument(QJsonObject{{"backend", "codex"}, {"scene", "Week " + QString::number(weeks)},
+                                                                   {"createdAt", now.addDays(-7 * weeks).toString(Qt::ISODate)}}).toJson());
+            QVERIFY(image.save(batch + "/candidate-1.png"));
+            if (weeks != 25)
+                Ownership(paths.data).claim(batch + "/candidate-1.png");
+            drafts << QFileInfo(batch + "/candidate-1.png").canonicalFilePath();
+        }
+        write(paths.data + "/owned.json", [&] {
+            QFile f(paths.data + "/owned.json");
+            f.open(QIODevice::ReadOnly);
+            QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+            o.insert("adopted", true);  // the locked one stays unproven
+            return QJsonDocument(o).toJson();
+        }());
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "manual";
+        options.monitors = {{"DP-3", 120, 50}};
+        options.preview.shell = "true";
+        Studio studio(paths, options);
+        DesktopBridge::Options bridge;
+        bridge.commands = {"true", "true", "true", "false"};
+        bridge.monitors = QList<Monitor>{{"DP-3", 120, 50}};
+        DesktopBridge desktop(paths, bridge);
+        const QVariantMap data = desktop.collect();
+        const QStringList images = data.value("images").toStringList();
+        auto indexOf = [&](const QString &path) { return images.indexOf(QUrl::fromLocalFile(path).toString()); };
+
+        QFile page(":/Dashboard.qml");
+        QVERIFY(page.open(QIODevice::ReadOnly));
+        QQuickStyle::setStyle("Basic");
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", &desktop);
+        engine.rootContext()->setContextProperty("studio", &studio);
+        engine.loadData(page.readAll().replace("/*LOCAL_DATA*/ {}", QJsonDocument(QJsonObject::fromVariantMap(data)).toJson()),
+                        QUrl("qrc:/Dashboard.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        QObject *window = engine.rootObjects().first();
+        auto *quick = qobject_cast<QQuickWindow *>(window);
+        quick->resize(1360, 880);
+        quick->show();
+        QVERIFY(QTest::qWaitForWindowExposed(quick));
+
+        // No header Select button any more.
+        QVERIFY(!findItem(quick->contentItem(), "select-orphans"));
+        std::function<void(QQuickItem *, QList<QQuickItem *> &)> headers = [&](QQuickItem *item, QList<QQuickItem *> &found) {
+            if (item->objectName().startsWith("section-") && item->isVisible())
+                found << item;
+            for (QQuickItem *child : item->childItems())
+                headers(child, found);
+        };
+        // The library expanded, so every group is laid out.
+        window->setProperty("expanded", true);
+        window->setProperty("page", 2);
+        for (int filter : {1, 0}) {
+            window->setProperty("filter", filter);
+            for (int width : {700, 1000, 1360, 2200}) {
+                quick->resize(width, 1200);
+                QTest::qWait(150);
+                QList<QQuickItem *> found;
+                headers(quick->contentItem(), found);
+                QVERIFY2(found.size() >= 6, qPrintable(QString::number(found.size())));
+                QList<QRectF> boxes;
+                for (QQuickItem *header : found) {
+                    // Everything in it fits it,
+                    QVERIFY2(header->implicitWidth() <= header->width() + 1,
+                             qPrintable(QString("%1 at %2: %3 > %4").arg(header->objectName()).arg(width)
+                                            .arg(header->implicitWidth()).arg(header->width())));
+                    boxes << header->mapRectToScene(QRectF(0, 0, header->width(), header->height()));
+                }
+                // and no two meet.
+                for (int a = 0; a < boxes.size(); ++a)
+                    for (int b = a + 1; b < boxes.size(); ++b)
+                        QVERIFY2(!boxes[a].intersects(boxes[b]),
+                                 qPrintable(QString("%1 and %2 at %3").arg(found[a]->objectName(), found[b]->objectName()).arg(width)));
+            }
+        }
+
+        // The check on a thumbnail picks that image, and only that.
+        window->setProperty("filter", 1);
+        quick->resize(1360, 880);
+        QTest::qWait(150);
+        const int first = indexOf(drafts.at(0)), locked = indexOf(drafts.at(5));
+        QVERIFY(first >= 0 && locked >= 0);
+        const int selectedBefore = window->property("selected").toInt();
+        QQuickItem *bar = findItem(quick->contentItem(), "clear-picked");
+        QVERIFY(bar && !bar->isVisible());
+        auto clickCheck = [&](int index) {
+            QQuickItem *check = findItem(quick->contentItem(), "pick-" + QString::number(index));
+            QVERIFY(check);
+            // It shows on hover.
+            const QPointF tile = check->parentItem()->mapToScene(QPointF(30, 40));
+            QTest::mouseMove(quick, tile.toPoint());
+            QTRY_VERIFY(check->isVisible());
+            const QPoint at = check->mapToScene(QPointF(check->width() / 2, check->height() / 2)).toPoint();
+            QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier, at);
+        };
+        clickCheck(first);
+        QTRY_COMPARE(window->property("picked").toList(), (QVariantList{first}));
+        QCOMPARE(window->property("selected").toInt(), selectedBefore);
+        QVERIFY(findItem(quick->contentItem(), "clear-picked")->isVisible());
+        QVERIFY(findItem(quick->contentItem(), "library-trash")->property("enabled").toBool());
+        QVERIFY(!findItem(quick->contentItem(), "picked-locked")->isVisible());
+        // While picking, every check shows.
+        QVERIFY(findItem(quick->contentItem(), "pick-" + QString::number(indexOf(drafts.at(3))))->isVisible());
+        // The locked one can be picked; the bar says it won't be deleted.
+        clickCheck(locked);
+        QTRY_COMPARE(window->property("picked").toList().size(), 2);
+        QVERIFY(findItem(quick->contentItem(), "picked-locked")->isVisible());
+        QVERIFY(findItem(quick->contentItem(), "picked-locked")->property("text").toString().contains("not made by Oma Easel"));
+        // Clicking it again drops it.
+        clickCheck(locked);
+        QTRY_COMPARE(window->property("picked").toList(), (QVariantList{first}));
+        // The orphans in one go, from the bar.
+        QQuickItem *more = findItem(quick->contentItem(), "pick-orphans");
+        QVERIFY(more->isVisible());
+        QTest::qWait(100);  // the bar lays out its new buttons
+        QTest::mouseClick(quick, Qt::LeftButton, Qt::NoModifier,
+                          more->mapToScene(QPointF(more->width() / 2, more->height() / 2)).toPoint());
+        QTRY_COMPARE(window->property("picked").toList().size(), 6);
+        QVERIFY(!findItem(quick->contentItem(), "pick-orphans")->isVisible());
+        // Esc clears, and the bar goes.
+        QTest::keyClick(quick, Qt::Key_Escape);
+        QTRY_COMPARE(window->property("picked").toList().size(), 0);
+        QVERIFY(!findItem(quick->contentItem(), "clear-picked")->isVisible());
+        qunsetenv("XDG_DATA_HOME");
+    }
+
     void dashboardDropsImagesWhoseFilesWentAway()
     {
         QTemporaryDir dir;

@@ -452,14 +452,20 @@ ApplicationWindow {
                 if (!all.length)
                     continue;
                 let w = Math.min(all.length, cols);
-                if (!line || line.used + tileGap + w * cw > width + .5) {
+                const key = sectionKey(g.theme, sec);
+                const title = sec.kind === "draft" ? "Drafts · " + sec.title : sec.title;
+                // Wide enough for its header, so headers never run into
+                // each other; the long labels only where they fit too.
+                const wraps = all.length > w;
+                const header = narrow => headerWidth(title, all.length, sec.orphans.length, sec.kind, wraps, all.length - w, narrow);
+                const tileWidth = Math.min(width, Math.max(w * cw, header(true)));
+                if (!line || line.used + tileGap + tileWidth > width + .5) {
                     line = {tiles: [], used: -tileGap, height: 0};
                     rows.push(line);
                 }
                 let cells = [];
                 for (let n = 0; n < all.length; n += w)
                     cells.push({cells: all.slice(n, n + w), links: sec.links || {}});
-                const key = sectionKey(g.theme, sec);
                 const folded = cells.length > 1 && !opened[key];
                 const hidden = folded ? all.length - cells[0].cells.length : 0;
                 if (folded)
@@ -470,10 +476,11 @@ ApplicationWindow {
                     hidden: hidden,
                     header: "section",
                     kind: sec.kind,
-                    title: sec.kind === "draft" ? "Drafts · " + sec.title : sec.title,
+                    title: title,
                     count: all.length,
                     orphans: sec.orphans,
-                    width: w * cw,
+                    width: tileWidth,
+                    narrow: tileWidth < header(false),
                     rows: cells,
                     height: 26 + cells.length * 94
                 };
@@ -483,6 +490,31 @@ ApplicationWindow {
             }
         }
         return rows;
+    }
+    // How wide a section's header is: title, count, orphans, fold button.
+    Txt {
+        id: headerProbe
+        visible: false
+    }
+    FontMetrics {
+        id: headerFont
+        font: headerProbe.font
+    }
+    FontMetrics {
+        id: headerBold
+        font: Qt.font({family: headerProbe.font.family, pixelSize: headerProbe.font.pixelSize, bold: true})
+    }
+    function headerWidth(title, count, orphanCount, kind, wraps, hidden, narrow) {
+        const text = t => Math.ceil(headerFont.advanceWidth(t));
+        let parts = [Math.ceil(headerBold.advanceWidth(title))];
+        if (orphanCount < count)
+            parts.push(text(count + (kind === "shipped" ? " · locked" : orphanCount ? " ·" : "")));
+        if (orphanCount)
+            parts.push(text(orphanCount + (narrow ? " orphaned" : " orphaned · suggested for deletion")));
+        if (wraps)
+            parts.push(text(hidden > 0 ? "+" + hidden + " more" : "Less") + 20);
+        // Margins, spacing, and a little room to breathe.
+        return parts.reduce((a, b) => a + b, 0) + 6 * parts.length + 6 + 8;
     }
     function rowHeight(row) {
         return row.tiles ? row.height : row.header === "section" ? 26 : row.header === "theme" ? 40 : row.header === "gap" ? 16 : 94;
@@ -1735,12 +1767,18 @@ ApplicationWindow {
             anchors.rightMargin: 3
             anchors.topMargin: 4
             spacing: 6
-            // A tile one or two thumbnails wide keeps to the essentials.
-            readonly property bool narrow: rowItem.width < 460
+            clip: true
+            // A tile too small for the long labels keeps to the essentials.
+            // Tiles are made wide enough for their header (see rowsFor), so
+            // the title elides only in a library narrower than it.
+            readonly property bool narrow: rowItem.entry.narrow !== undefined ? rowItem.entry.narrow : rowItem.width < 460
             Txt {
                 text: rowItem.entry.title || ""
                 font.bold: true
                 color: rowItem.entry.kind === "draft" ? ink : subtle
+                Layout.fillWidth: true
+                Layout.maximumWidth: implicitWidth
+                Layout.minimumWidth: Math.min(implicitWidth, 24)
             }
             // The count, unless they are all orphans and the next says so.
             Txt {
@@ -1750,15 +1788,12 @@ ApplicationWindow {
                 color: subtle
             }
             Txt {
-                Layout.fillWidth: true
-                Layout.minimumWidth: implicitWidth
                 visible: (rowItem.entry.orphans || []).length > 0
                 text: (rowItem.entry.orphans || []).length + (parent.narrow ? " orphaned" : " orphaned · suggested for deletion")
                 color: subtle
             }
             Item {
                 Layout.fillWidth: true
-                visible: !(rowItem.entry.orphans || []).length
             }
             Btn {
                 objectName: "fold-" + (rowItem.entry.key || "")
@@ -1766,15 +1801,6 @@ ApplicationWindow {
                 implicitHeight: 22
                 text: rowItem.entry.hidden ? "+" + rowItem.entry.hidden + " more" : "Less"
                 onClicked: toggleSection(rowItem.entry.key)
-            }
-            Btn {
-                objectName: "select-orphans"
-                visible: live && (rowItem.entry.orphans || []).length > 0
-                implicitHeight: 22
-                text: parent.narrow ? "Select" : "Select orphans"
-                ToolTip.visible: hovered && parent.narrow
-                ToolTip.text: "Select the orphans, suggested for deletion"
-                onClicked: picked = [...new Set(picked.concat(rowItem.entry.orphans))]
             }
         }
         Row {
@@ -3360,9 +3386,33 @@ ApplicationWindow {
                             leftPadding: 12
                             rightPadding: 4
                         }
+                        // Some picks Oma Easel won't delete: it didn't make them.
+                        Txt {
+                            objectName: "picked-locked"
+                            readonly property int locked: picked.filter(i => !canTrash(i) && !canDelete(i)).length
+                            visible: picked.length > 0 && filter !== 3 && locked > 0
+                            text: locked === picked.length ? "· locked, not made by Oma Easel"
+                                                            : "· " + locked + " locked, not made by Oma Easel"
+                            color: subtle
+                        }
+                        // Once picking, every orphan in view in one go.
                         Btn {
+                            objectName: "pick-orphans"
+                            readonly property var more: orphans.filter(i => matching.includes(i) && !picked.includes(i))
+                            visible: picked.length > 0 && filter !== 3 && more.length > 0
+                            text: "+ " + more.length + " orphaned"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: "Also select the orphans: drafts never saved to a theme, suggested for deletion"
+                            onClicked: picked = [...new Set(picked.concat(more))]
+                        }
+                        Btn {
+                            objectName: "clear-picked"
                             visible: picked.length > 0 && filter !== 3
                             text: "Clear"
+                            ToolTip.visible: hovered
+                            ToolTip.delay: 400
+                            ToolTip.text: "Clear the selection · Esc"
                             onClicked: picked = []
                         }
                         Btn {
