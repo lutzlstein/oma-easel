@@ -7,11 +7,20 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QSaveFile>
 
 #include "library.h"
 
 namespace {
+// The renderer's install, colour matching and the UI write the list from
+// different threads; each change reads and writes it whole, under this.
+QRecursiveMutex &guard() {
+    static QRecursiveMutex mutex;
+    return mutex;
+}
+
 QString tr(const char *text) {
     return QCoreApplication::translate("Ownership", text);
 }
@@ -64,6 +73,7 @@ void Ownership::claim(const QString &path) {
 }
 
 void Ownership::claim(const QStringList &paths) {
+    QMutexLocker lock(&guard());
     QHash<QString, Entry> entries = load();
     bool changed = false;
     for (const QString &path : paths) {
@@ -80,6 +90,7 @@ void Ownership::claim(const QStringList &paths) {
 }
 
 bool Ownership::owns(const QString &path, QString *why) const {
+    QMutexLocker lock(&guard());
     const QString resolved = resolve(path);
     const QFileInfo info(resolved);
     auto refuse = [&](const QString &reason) {
@@ -99,6 +110,7 @@ bool Ownership::owns(const QString &path, QString *why) const {
 }
 
 bool Ownership::trash(const QString &path, QString *error) {
+    QMutexLocker lock(&guard());
     if (path.isEmpty() || !QFileInfo::exists(path))
         return true;
     const QString resolved = resolve(path);
@@ -114,6 +126,7 @@ bool Ownership::trash(const QString &path, QString *error) {
 }
 
 bool Ownership::remove(const QString &path, QString *error) {
+    QMutexLocker lock(&guard());
     if (path.isEmpty() || !QFileInfo::exists(path))
         return true;
     const QString resolved = resolve(path);
@@ -129,6 +142,7 @@ bool Ownership::remove(const QString &path, QString *error) {
 }
 
 bool Ownership::rename(const QString &from, const QString &to, QString *error) {
+    QMutexLocker lock(&guard());
     const QString source = resolve(from);
     if (!owns(source, error))
         return false;
@@ -158,12 +172,14 @@ bool Ownership::mayWrite(const QString &path, QString *why) const {
 }
 
 void Ownership::forget(const QString &path) {
+    QMutexLocker lock(&guard());
     QHash<QString, Entry> entries = load();
     if (entries.remove(resolve(path)) || entries.remove(path))
         save(entries);
 }
 
 void Ownership::adoptRecorded(const QString &artworkFolder) {
+    QMutexLocker lock(&guard());
     QJsonObject root;
     {
         QFile file(m_file);
