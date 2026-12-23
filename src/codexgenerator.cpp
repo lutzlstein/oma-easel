@@ -1,9 +1,7 @@
 #include "codexgenerator.h"
 
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QImage>
 #include <QRegularExpression>
 #include <csignal>
 #include <unistd.h>
@@ -97,6 +95,7 @@ void CodexGenerator::start(const Request &request) {
 void CodexGenerator::cancel() {
     m_done = true;  // a cancelled job reports nothing more
     m_timeout.stop();
+    abandonSave();
     stop();
 }
 
@@ -123,14 +122,14 @@ void CodexGenerator::finish(int exitCode, QProcess::ExitStatus status) {
 
     // Candidates are always PNG, whatever the backend produced, so later
     // steps only deal with one lossless format.
-    QDir().mkpath(QFileInfo(m_request.outputPath).absolutePath());
-    const QImage image(source);
-    if (image.isNull() || !image.save(m_request.outputPath, "PNG")) {
-        fail("Could not copy the generated image from " + source);
-        return;
-    }
-    m_done = true;
-    emit finished(m_request.outputPath);
+    save({}, source, m_request.outputPath, [this](const QString &problem) {
+        if (!problem.isEmpty()) {
+            fail(problem);
+            return;
+        }
+        m_done = true;
+        emit finished(m_request.outputPath);
+    });
 }
 
 void CodexGenerator::fail(const QString &error) {

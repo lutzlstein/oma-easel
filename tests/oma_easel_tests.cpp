@@ -4,6 +4,8 @@
 #include <QImage>
 #include <QImageReader>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QJsonArray>
@@ -931,6 +933,138 @@ private slots:
         QCOMPARE(studio.history().size(), 1);
         QCOMPARE(studio.history().first().toMap().value("candidates").toList().size(), 2);
         QCOMPARE(studio.history().first().toMap().value("scene").toString(), QString("green hills"));
+    }
+
+    // Saving a 4K-class image takes seconds, which used to stop the window
+    // long enough for the desktop to offer to terminate it.
+    void savingLargeImagesKeepsTheWindowResponsive()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        write(paths.stockThemes + "/nord/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        QImage image(5504, 3072, QImage::Format_RGB32);
+        quint32 noise = 1;
+        for (int y = 0; y < image.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(image.scanLine(y));
+            for (int x = 0; x < image.width(); ++x) {
+                noise = noise * 1664525 + 1013904223;
+                line[x] = qRgb((x / 24 + (noise >> 29)) & 255, (y / 16 + (noise >> 28)) & 255, (x + y) / 40 & 255);
+            }
+        }
+        QVERIFY(image.save(dir.filePath("fixture.jpg"), "JPG", 92));
+        const QString codex = dir.filePath("fake-codex");
+        write(codex, "#!/bin/sh\n"
+                     "while [ $# -gt 0 ]; do [ \"$1\" = --output-last-message ] && out=\"$2\"; shift; done\n"
+                     "dest='" + paths.codexImages.toUtf8() + "'/run-$$/image.jpg\n"
+                     "mkdir -p \"$(dirname \"$dest\")\" && cp '" + dir.filePath("fixture.jpg").toUtf8() + "' \"$dest\"\n"
+                     "echo \"$dest\" > \"$out\"\n");
+        QVERIFY(QFile::setPermissions(codex, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+        Studio::Options options;
+        options.detectBackends = false;
+        options.backend = "codex";
+        options.codex = codex;
+        options.target = Target{5504, 3072, {}};
+        Studio studio(paths, options);
+        studio.setScene("green hills");
+        studio.setCount(2);
+
+        QElapsedTimer since;
+        qint64 longest = 0;
+        QTimer heartbeat;
+        connect(&heartbeat, &QTimer::timeout, this, [&] { longest = qMax(longest, since.restart()); });
+        since.start();
+        heartbeat.start(10);
+        studio.generate();
+        QTRY_VERIFY_WITH_TIMEOUT(!studio.anyRunning(), 30000);
+        longest = qMax(longest, since.elapsed());
+        QVERIFY2(longest < 500, qPrintable(QString("The window stopped for %1 ms.").arg(longest)));
+
+        QCOMPARE(studio.candidates().size(), 2);
+        for (const QVariant &candidate : studio.candidates()) {
+            QCOMPARE(candidate.toMap().value("state").toString(), QString("ready"));
+            QImageReader made(candidate.toMap().value("path").toString());
+            QCOMPARE(made.format(), QByteArray("png"));
+            QCOMPARE(made.size(), image.size());
+        }
+
+        // Cancelled while an image is being saved: nothing lands in the library.
+        studio.setScene("cancelled hills");
+        studio.setCount(1);
+        studio.generate();
+        const QString path = studio.candidates().first().toMap().value("path").toString();
+        QTRY_VERIFY_WITH_TIMEOUT(QThreadPool::globalInstance()->activeThreadCount() > 0, 10000);
+        studio.cancel();
+        QVERIFY(QThreadPool::globalInstance()->waitForDone(30000));
+        QTest::qWait(50);
+        QVERIFY(!QFileInfo::exists(path));
+        QCOMPARE(studio.candidates().first().toMap().value("state").toString(), QString("failed"));
+    }
+
+    // The same for an image that arrives from a provider's API.
+    void savingAnApiImageKeepsTheWindowResponsive()
+    {
+        struct Fake : ApiGenerator {
+            using ApiGenerator::ApiGenerator;
+            QString name() const override { return "fake"; }
+            void start(const Request &request) override {
+                m_output = request.outputPath;
+                QNetworkRequest http{QUrl(request.prompt)};
+                http.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+                send(http, QByteArray("{}"));
+            }
+            QByteArray imageFrom(const QJsonObject &, QString *) const override { return image; }
+            QByteArray image;
+        };
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        connect(&server, &QTcpServer::newConnection, this, [&server] {
+            QTcpSocket *socket = server.nextPendingConnection();
+            connect(socket, &QTcpSocket::readyRead, socket, [socket] {
+                if (socket->readAll().contains("{}")) {
+                    socket->write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    socket->disconnectFromHost();
+                }
+            });
+        });
+        const QString url = QString("http://127.0.0.1:%1/").arg(server.serverPort());
+
+        QTemporaryDir dir;
+        QImage large(5504, 3072, QImage::Format_RGB32);
+        for (int y = 0; y < large.height(); ++y)
+            for (int x = 0; x < large.width(); ++x)
+                reinterpret_cast<QRgb *>(large.scanLine(y))[x] = qRgb(x * y >> 7 & 255, x / 9 & 255, y / 5 & 255);
+        QByteArray jpeg, png;
+        QBuffer asJpeg(&jpeg), asPng(&png);
+        QVERIFY(asJpeg.open(QIODevice::WriteOnly) && large.save(&asJpeg, "JPG", 90));
+        QVERIFY(asPng.open(QIODevice::WriteOnly) && large.scaled(64, 32).save(&asPng, "PNG"));
+
+        QElapsedTimer since;
+        qint64 longest = 0;
+        QTimer heartbeat;
+        connect(&heartbeat, &QTimer::timeout, this, [&] { longest = qMax(longest, since.restart()); });
+        auto run = [&](const QByteArray &image, const QString &path) {
+            Fake generator("key", "model", Target{});
+            generator.image = image;
+            QSignalSpy finished(&generator, &Generator::finished), failed(&generator, &Generator::failed);
+            generator.start({url, {}, path});
+            for (int i = 0; i < 1500 && finished.isEmpty() && failed.isEmpty(); ++i)
+                QTest::qWait(10);
+            return failed.isEmpty() ? QString::number(finished.size()) : failed.first().first().toString();
+        };
+        since.start();
+        heartbeat.start(10);
+        QCOMPARE(run(jpeg, dir.filePath("a/large.png")), QString("1"));
+        QVERIFY2(longest < 500, qPrintable(QString("The window stopped for %1 ms.").arg(longest)));
+        QCOMPARE(QImageReader(dir.filePath("a/large.png")).format(), QByteArray("png"));
+        // A PNG is kept as it came.
+        QCOMPARE(run(png, dir.filePath("small.png")), QString("1"));
+        QFile kept(dir.filePath("small.png"));
+        QVERIFY(kept.open(QIODevice::ReadOnly));
+        QCOMPARE(kept.readAll(), png);
+        QCOMPARE(run("not an image", dir.filePath("bad.png")), QString("fake: no image in the response"));
+        QVERIFY(!QFileInfo::exists(dir.filePath("bad.png")));
     }
 
     void removesOnlyWhatEaselAdded()
