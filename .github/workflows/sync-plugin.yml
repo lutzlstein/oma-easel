@@ -1,0 +1,72 @@
+name: Sync plugin repository
+
+# Copies plugin/ to lutzlstein/oma-easel-plugin once a release is published, so
+# the plugin never gets there before the app version it needs. Run it by hand to
+# sync the latest release again.
+#
+# PLUGIN_DEPLOY_KEY is the private half of a deploy key with write access to
+# the plugin repository.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: sync-plugin
+
+jobs:
+  sync:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the deploy key is set
+        env:
+          KEY: ${{ secrets.PLUGIN_DEPLOY_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::The PLUGIN_DEPLOY_KEY secret is missing"; exit 1; }
+
+      - name: Find the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISHED: ${{ github.event.release.tag_name }}
+        run: |
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [ -n "$PUBLISHED" ] && [ "$PUBLISHED" != "$latest" ]; then
+            echo "::error::$PUBLISHED is not the latest release ($latest is), so the plugin was not synced"
+            exit 1
+          fi
+          echo "TAG=$latest" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          path: app
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: lutzlstein/oma-easel-plugin
+          ref: main
+          path: plugin
+          ssh-key: ${{ secrets.PLUGIN_DEPLOY_KEY }}
+
+      - name: Copy the plugin and check it
+        run: |
+          app/bin/sync-plugin "refs/tags/$TAG" plugin
+          plugin/tests/run
+
+      - name: Commit and push
+        working-directory: plugin
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The plugin repository already matches $TAG."
+            exit 0
+          fi
+          git config user.name lutzlstein
+          git config user.email 59243781+lutzlstein@users.noreply.github.com
+          git commit -m "Sync the plugin from Oma Easel ${TAG#v}"
+          git push origin HEAD:main

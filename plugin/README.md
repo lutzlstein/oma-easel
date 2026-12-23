@@ -61,7 +61,7 @@ omarchy plugin add https://github.com/lutzlstein/oma-easel-plugin --enable
 
 The widget:
 
-- Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, and what is generating, and the path of the running app. The panel shows the pictures `oma-easel library` lists.
+- Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, what is generating, and the path of the running app. The panel shows the pictures `oma-easel library` lists.
 - Runs `oma-easel`, `oma-easel library` (when the panel opens or you pick a theme), `oma-easel apply` and `omarchy-theme-bg-next` (when you click them), `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation 'f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U "$f"'`.
 
 The renderer:
