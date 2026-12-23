@@ -680,7 +680,8 @@ ApplicationWindow {
     // Companion set, Output's last entry: the first batch holds candidates
     // for the main image, on the target screen. Once one is chosen as the
     // main, every screen of another shape gets a prompt of its own, and its
-    // companion is painted to match the main. The finished set saves itself.
+    // companion is painted to match the main. The finished set is staged, to
+    // preview, save or apply; only Save set saves it.
     // companionFlow: null, or {stage: "main" | "prompts" | "making", screen,
     // scene, main (an art index), slots: [{screen, scene}], paths: [{path,
     // monitors}]}.
@@ -800,8 +801,8 @@ ApplicationWindow {
         expanded = false;
         page = 0;
     }
-    // Watches the companions' batch; once each is made, the set is staged
-    // and saved. A failure goes back to the prompts to try again.
+    // Watches the companions' batch; once each is made, the set is staged.
+    // A failure goes back to the prompts to try again.
     function checkCompanions() {
         const flow = companionFlow;
         if (!flow || flow.stage !== "making")
@@ -828,7 +829,8 @@ ApplicationWindow {
             return k >= 0 ? arts[k] : arts[flow.slots.indexOf(s)];
         }));
     }
-    // The main on its screens, each companion on its shape's, saved as a set.
+    // The main on its screens, each companion on its shape's, staged. Its
+    // name and main wait in finishedSet for Save set.
     function finishCompanionSet(companions) {
         const flow = companionFlow;
         let items = staged.slice();
@@ -840,11 +842,20 @@ ApplicationWindow {
                 items[i] = companions[n];
         });
         staged = items;
-        saveStaged(companionSetName(flow.scene), screens[flow.screen].name);
+        finishedSet = {theme: themeName, items: items.slice(), scene: flow.scene, main: screens[flow.screen].name};
         choose(flow.main);
+        notify("Companions ready and staged · Preview, Save set or Apply");
         view = 0;
         // Ready for the next set, from step 1.
         companionFlow = {stage: "main", screen: flow.screen, scene: "", main: -1, slots: [], paths: []};
+    }
+    // The last finished companion set: {theme, items, scene, main (a
+    // display's name)}, or null.
+    property var finishedSet: null
+    // Whether what is staged is still that set, untouched.
+    function stagedFinished() {
+        return !!finishedSet && finishedSet.theme === themeName && finishedSet.items.length === staged.length
+            && finishedSet.items.every((item, i) => item === staged[i]);
     }
     // "Misty harbor at dawn set", or "Companion set 2" without a scene;
     // never the name of one of the theme's sets already.
@@ -1080,21 +1091,10 @@ ApplicationWindow {
         if (previewing)
             desktop.revert();
     }
-    // Whether the staged images are one of this theme's saved sets.
-    function stagedSaved() {
-        return sets.some(s => s.theme === themeName && s.items.length === staged.length && s.items.every((item, i) => item === staged[i]));
-    }
-    // Set by Apply when the staged images aren't saved yet: the save dialog
-    // opens first, and Apply goes on once the set is saved.
-    property bool applyAfterSave: false
+    // Applies what is staged, saved as a set or not.
     function applyStaged() {
         if (applying)
             return;
-        if (live && !stagedSaved()) {
-            applyAfterSave = true;
-            save.open();
-            return;
-        }
         if (live) {
             applying = staged.slice();
             desktop.apply(assignments(applying), themeName);
@@ -1418,6 +1418,45 @@ ApplicationWindow {
             horizontalAlignment: Text.AlignHCenter
             color: b.down ? bg : b.primary || b.active ? highlight : b.hovered || b.visualFocus ? ink : subtle
         }
+    }
+    // One of the numbered stages under the desktop: its number in a square,
+    // then the label. The numbers suggest an order; none waits for another.
+    component Stage: Btn {
+        id: stage
+        property int number: 1
+        readonly property color tint: down ? bg : primary ? highlight : hovered || visualFocus ? ink : subtle
+        Accessible.name: text
+        contentItem: Row {
+            spacing: 7
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 16
+                height: 16
+                color: "transparent"
+                border.color: stage.tint
+                Txt {
+                    anchors.centerIn: parent
+                    text: stage.number
+                    font.pixelSize: 10
+                    font.bold: true
+                    color: stage.tint
+                }
+            }
+            Txt {
+                anchors.verticalCenter: parent.verticalCenter
+                text: stage.text
+                font.bold: stage.primary
+                color: stage.tint
+            }
+        }
+    }
+    // The short line between two stages.
+    component StageLink: Rectangle {
+        visible: view === 0 && work.width >= 500
+        implicitWidth: 10
+        implicitHeight: 1
+        Layout.alignment: Qt.AlignVCenter
+        color: line
     }
     // A small line icon drawn on a 14 px grid, in the button's text color.
     component Glyph: Shape {
@@ -2968,7 +3007,7 @@ ApplicationWindow {
                             anchors.rightMargin: 6
                             Txt {
                                 Layout.fillWidth: true
-                                text: "Previewing on the desktop · nothing is saved until Apply"
+                                text: "Previewing on the desktop · Revert or Apply"
                                 color: highlight
                                 font.bold: true
                             }
@@ -3276,19 +3315,30 @@ ApplicationWindow {
                             text: zoom + "×"
                             onClicked: zoom = zoom === 3 ? 1 : zoom + 1
                         }
-                        Btn {
+                        Stage {
+                            objectName: "stage-preview"
+                            number: 1
                             visible: view === 0
                             text: work.width < 440 ? "View" : "Preview"
                             onClicked: previewStaged()
                         }
-                        Btn {
+                        StageLink {}
+                        Stage {
+                            objectName: "stage-save"
+                            number: 2
                             text: work.width < 500 ? "Save" : "Save set"
                             enabled: view === 0
                             visible: view === 0
                             onClicked: save.open()
                         }
-                        Btn {
+                        StageLink {
+                            // Apply has a border; keep clear of it.
+                            Layout.rightMargin: 6
+                        }
+                        Stage {
                             id: applyButton
+                            objectName: "stage-apply"
+                            number: 3
                             text: applying ? "Applying" : "Apply"
                             visible: view === 0
                             enabled: !applying
@@ -3690,15 +3740,17 @@ ApplicationWindow {
     Dialog {
         id: save
         anchors.centerIn: parent
-        title: applyAfterSave ? "Save this set before applying" : "Save desktop set"
-        onRejected: applyAfterSave = false
+        objectName: "save-set"
+        title: "Save desktop set"
+        // A finished companion set suggests its scene as the name.
+        onAboutToShow: setName.text = stagedFinished() ? companionSetName(finishedSet.scene) : "Set " + (sets.length + 1)
         modal: true
         standardButtons: Dialog.Save | Dialog.Cancel
         Column {
             spacing: 6
             TextField {
                 id: setName
-                text: "Set " + (sets.length + 1)
+                objectName: "set-name"
             }
             Txt {
                 visible: live
@@ -3716,14 +3768,7 @@ ApplicationWindow {
                 ]);
                 return;
             }
-            const set = saveStaged(setName.text, "");
-            if (!set)
-                applyAfterSave = false;
-            if (applyAfterSave) {
-                applyAfterSave = false;
-                if (set)
-                    applyStaged();
-            }
+            saveStaged(setName.text, stagedFinished() ? finishedSet.main : "");
         }
     }
     // Asks before anything a set depends on is deleted.
