@@ -1,5 +1,6 @@
 #include "promptbuilder.h"
 
+#include <QHash>
 #include <QStringList>
 #include <cmath>
 
@@ -40,14 +41,20 @@ QString PromptBuilder::build(const QString &scene, const QMap<QString, QString> 
 }
 
 QString PromptBuilder::buildCompanion(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
-                                      const Target &target) {
+                                      const Target &target, const QString &intent) {
+    static const QHash<QString, QString> relations{
+        {"extend", "Extend the main wallpaper's scene beyond its edges for this frame."},
+        {"view", "Show the same place as the main wallpaper from another viewpoint."},
+        {"complement", "Make a companion piece that complements the main wallpaper rather than repeating it."}};
     QStringList parts;
     parts << "Create one new desktop wallpaper.";
     parts << QString("The first attached image is the main wallpaper of a matching set, made for a screen of another "
                      "shape. Paint its companion for a %1 screen: match its medium, brushwork, palette, lighting, and "
-                     "mood so the two read as one set, and paint the scene described below. Do not crop, stretch, "
+                     "mood so the two read as one set, and paint the scene described below. %2Do not crop, stretch, "
                      "or pad the main wallpaper.")
-                 .arg(target.portrait() ? "tall portrait" : "wide landscape") +
+                 .arg(target.portrait() ? "tall portrait" : "wide landscape",
+                      relations.contains(intent) ? relations.value(intent) + " "
+                                                 : QString("Keep the main wallpaper's subject and setting, composed again for this frame. ")) +
              (referenceCount > 1 ? QString(" Any other attached images are style references only.") : QString());
     finish(parts, scene, colors, target);
     return parts.join("\n\n");

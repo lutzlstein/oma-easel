@@ -157,9 +157,10 @@ public:
     // separated by " · "; empty
     // when there is nothing to make.
     Q_INVOKABLE QString companionPlan(const QString &path) const;
-    // A companion set's other images: one for each of `companions`, {monitor, scene},
+    // A companion set's other images: one for each of `companions`, {monitor, scene, intent},
     // painted to match `main`, the set's main image. Each slot's scene is
-    // what that screen shows; empty, it is the main's own scene. They come
+    // what that screen shows; empty, it is the main's own scene. Its intent
+    // is the Companion panel's: "recompose", "extend", "view" or "complement". They come
     // as one batch, one candidate per slot, whatever the count is.
     Q_INVOKABLE void generateCompanions(const QString &main, const QVariantList &companions);
     // Saves a candidate made for another shape as `background`'s version.

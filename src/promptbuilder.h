@@ -16,8 +16,10 @@ namespace PromptBuilder {
 QString build(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
               const Target &target, const QString &change = {}, bool recompose = false);
 // A companion in a set: the single reference is the set's main wallpaper,
-// and `scene` is what this screen shows, painted to match it.
+// and `scene` is what this screen shows, painted to match it. `intent` is
+// how it relates to the main, as in the Companion panel: "recompose" (the
+// default), "extend", "view" or "complement".
 QString buildCompanion(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
-                       const Target &target);
+                       const Target &target, const QString &intent = {});
 QString aspectLabel(const Target &target);
 }
