@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Oma Easel",
-    "description": "Opens Oma Easel and shows how many theme backgrounds are generating.",
+    "description": "Applies saved sets and theme backgrounds from a panel, and shows what Oma Easel is generating.",
     "category": "Other",
     "allowMultiple": false,
     "defaultSection": "right",

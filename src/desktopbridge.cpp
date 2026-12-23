@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QThread>
 #include <QUrl>
+#include <QtConcurrent>
 #include <algorithm>
 
 #include "library.h"
@@ -23,6 +24,7 @@
 #include "rendererplugin.h"
 #include "settings.h"
 #include "themelibrary.h"
+#include "thumbnails.h"
 
 namespace {
 QString stateFolder(const Paths &paths) {
@@ -82,6 +84,152 @@ QList<Monitor> DesktopBridge::monitors() const {
     return m_options.monitors ? *m_options.monitors : Screens::query(m_options.commands.hyprctl);
 }
 
+QString DesktopBridge::lastingPath(const QString &path) const {
+    const QString copy = canonical(stateFolder(m_paths) + "/theme") + "/";
+    const QString resolved = canonical(path);
+    const QString active = ThemeLibrary(m_paths).currentSlug();
+    if (!active.isEmpty() && resolved.startsWith(copy)) {
+        for (const QString &base : {m_paths.userThemes, m_paths.stockThemes}) {
+            const QString original = base + "/" + active + "/" + resolved.mid(copy.size());
+            if (QFileInfo(original).isFile())
+                return canonical(original);
+        }
+    }
+    return resolved;
+}
+
+// Saved sets whose images are all still there.
+QVariantList DesktopBridge::presentSets() const {
+    QVariantList sets;
+    QFile store(m_paths.data + "/sets.json");
+    if (!store.open(QIODevice::ReadOnly))
+        return sets;
+    for (const QJsonValue &value : QJsonDocument::fromJson(store.readAll()).array()) {
+        const QVariantMap set = value.toObject().toVariantMap();
+        bool present = QFileInfo(QUrl(set.value("background").toString()).toLocalFile()).isFile();
+        for (const QVariant &path : set.value("displays").toMap())
+            present = present && QFileInfo(QUrl(path.toString()).toLocalFile()).isFile();
+        if (present)
+            sets << set;
+    }
+    return sets;
+}
+
+QVariantMap DesktopBridge::panel(const QString &requested) const {
+    const ThemeLibrary library(m_paths);
+    const QString current = library.currentSlug();
+    const QString shown = QFileInfo(backgroundLink()).isFile() ? lastingPath(backgroundLink()) : QString();
+
+    QVariantList themes;
+    for (const QString &slug : library.slugs())
+        themes << QVariantMap{{"slug", slug}, {"name", ThemeLibrary::displayName(slug)}};
+    QVariantMap result{{"current", current}, {"shown", shown}, {"themes", themes}};
+
+    QStringList wanted;
+    QVariantList images;
+    if (const auto theme = library.load(requested.isEmpty() ? current : requested)) {
+        result.insert("theme", theme->slug);
+        result.insert("themeName", theme->name);
+        QHash<QString, QString> given;
+        const auto names = Library(m_paths).names();
+        for (auto it = names.begin(); it != names.end(); ++it)
+            given.insert(canonical(it.key()), it.value());
+        for (const QString &background : theme->backgrounds) {
+            const QString path = canonical(background);
+            QString name = given.value(path);
+            if (name.isEmpty())
+                name = ThemeLibrary::displayName(
+                    QFileInfo(background).completeBaseName().remove(QRegularExpression("^\\d+-")).replace('_', '-'));
+            images << QVariantMap{{"path", path},
+                                  {"name", name},
+                                  {"kind", background.startsWith(m_paths.userBackgrounds + "/") ? "saved" : "original"},
+                                  {"shown", theme->slug == current && path == shown}};
+            wanted << path;
+        }
+    }
+    QVariantList sets;
+    for (const QVariant &value : presentSets()) {
+        const QVariantMap set = value.toMap();
+        const QString slug = set.value("theme").toString();
+        if (themeFolder(slug).isEmpty())
+            continue;
+        const QString path = canonical(QUrl(set.value("background").toString()).toLocalFile());
+        sets << QVariantMap{{"name", set.value("name")}, {"theme", slug}, {"themeName", ThemeLibrary::displayName(slug)},
+                            {"path", path}, {"shown", slug == current && path == shown}};
+        wanted << path;
+    }
+
+    // The library's own small copies; the first time a theme is looked at
+    // they are made, several at once.
+    wanted.removeDuplicates();
+    const QString folder = m_paths.cache + "/thumbs";
+    const QStringList copies = QtConcurrent::blockingMapped<QStringList>(
+        wanted, [folder](const QString &path) { return Thumbnails::cached(folder, path, 400); });
+    auto withThumbs = [&](QVariantList list) {
+        for (QVariant &value : list) {
+            QVariantMap entry = value.toMap();
+            entry.insert("thumb", copies.value(wanted.indexOf(entry.value("path").toString())));
+            value = entry;
+        }
+        return list;
+    };
+    result.insert("images", withThumbs(images));
+    result.insert("sets", withThumbs(sets));
+    return result;
+}
+
+void DesktopBridge::applyBackground(const QString &path, const QString &requestedTheme) {
+    if (m_busy)
+        return;
+    const QString current = ThemeLibrary(m_paths).currentSlug();
+    const QString theme = requestedTheme.isEmpty() ? current : requestedTheme;
+    if (theme.isEmpty() || themeFolder(theme).isEmpty())
+        return fail(tr("%1 is not an installed Omarchy theme. Nothing was changed.")
+                        .arg(theme.isEmpty() ? tr("No theme") : theme));
+    if (!QFileInfo(path).isFile())
+        return fail(tr("%1 no longer exists. Nothing was changed.").arg(path));
+    if (!belongsTo(path, theme))
+        return fail(tr("%1 is not one of %2's backgrounds. Nothing was changed.").arg(shortName(path), theme));
+    if (m_previewing)
+        endPreview(true);
+
+    const auto &commands = m_options.commands;
+    const QString background = canonical(path);
+    const bool renderer = perScreen();
+    QString error;
+    // The theme first: switching themes picks a background of its own.
+    if (theme != current && !run(commands.setTheme, {theme}, &error, 120000))
+        return fail(error);
+    if (renderer && (!run(commands.shell, {"-q", "background", "clearScreens"}, &error)
+                     || !run(commands.shell, {"-q", "background", "rescanVersions"}, &error)))
+        return fail(error);
+    if (!run(commands.setBackground, {background}, &error))
+        return fail(error);
+    QFile::remove(markerPath());
+    m_appliedTheme = theme != current ? theme : QString();
+    emit applyFinished(true, finishedMessage(tr("Applied %1.").arg(shortName(background))));
+}
+
+void DesktopBridge::applySet(const QString &theme, const QString &name) {
+    if (m_busy)
+        return;
+    for (const QVariant &value : presentSets()) {
+        const QVariantMap set = value.toMap();
+        if (set.value("name").toString() != name || set.value("theme").toString() != theme)
+            continue;
+        const QVariantMap displays = set.value("displays").toMap();
+        QVariantList assignments;
+        const QList<Monitor> connected = monitors();
+        for (const Monitor &monitor : connected)
+            if (displays.contains(monitor.name))
+                assignments << QVariantMap{{"name", monitor.name}, {"path", displays.value(monitor.name)}};
+        if (perScreen() && !connected.isEmpty() && assignments.size() == connected.size())
+            return apply(assignments, theme);
+        return applyBackground(QUrl(set.value("background").toString()).toLocalFile(), theme);
+    }
+    fail(tr("There is no saved set called %1 in %2. Nothing was changed.").arg(name, theme));
+}
+
 QVariantMap DesktopBridge::collect() const {
     const QString state = stateFolder(m_paths);
     const QString activeTheme = ThemeLibrary(m_paths).currentSlug();
@@ -126,21 +274,8 @@ QVariantMap DesktopBridge::collect() const {
                 return base + "/" + name;
         return QString();
     };
-    auto lasting = [&](const QString &path) {
-        const QString copy = canonical(state + "/theme") + "/";
-        const QString resolved = canonical(path);
-        const QString own = themeFolder(activeTheme);
-        if (!own.isEmpty() && resolved.startsWith(copy)) {
-            for (const QString &base : {m_paths.userThemes, m_paths.stockThemes}) {
-                const QString original = base + "/" + activeTheme + "/" + resolved.mid(copy.size());
-                if (QFileInfo(original).isFile())
-                    return canonical(original);
-            }
-        }
-        return resolved;
-    };
     if (QFileInfo(state + "/background").isFile()) {
-        const QString shown = lasting(state + "/background");
+        const QString shown = lastingPath(state + "/background");
         add(shown, active,
             shown.startsWith(canonical(m_paths.userBackgrounds) + "/") ? "theme"
             : shown.startsWith(canonical(m_paths.artwork) + "/")      ? "generated"
@@ -246,18 +381,7 @@ QVariantMap DesktopBridge::collect() const {
         displays << QVariantMap{{"name", monitor.name}, {"x", monitor.x}, {"y", monitor.y},
                                 {"w", monitor.width / monitor.scale}, {"h", monitor.height / monitor.scale}};
 
-    // Saved sets whose images are all still there.
-    QVariantList sets;
-    QFile store(m_paths.data + "/sets.json");
-    if (store.open(QIODevice::ReadOnly))
-        for (const QJsonValue &value : QJsonDocument::fromJson(store.readAll()).array()) {
-            const QVariantMap set = value.toObject().toVariantMap();
-            bool present = QFileInfo(QUrl(set.value("background").toString()).toLocalFile()).isFile();
-            for (const QVariant &path : set.value("displays").toMap())
-                present = present && QFileInfo(QUrl(path.toString()).toLocalFile()).isFile();
-            if (present)
-                sets << set;
-        }
+    const QVariantList sets = presentSets();
 
     // When the last session started, so the library can tell this
     // session's images from the last one's; this launch becomes the last.
@@ -821,6 +945,8 @@ void DesktopBridge::apply(const QVariantList &assignments, const QString &reques
         return fail(error);
     if (!run(commands.setBackground, {plan.main}, &error))
         return fail(error);
+    // Nor may a preview in another Oma Easel process undo this.
+    QFile::remove(markerPath());
     // A replaced version keeps its path, so force a fresh decode.
     if (renderer && !run(commands.shell, {"-q", "background", "setInstant", plan.main}, &error))
         return fail(error);

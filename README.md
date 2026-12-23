@@ -109,6 +109,11 @@ oma-easel prompt [theme] --prompt "…" [--ref …]
 oma-easel import <file>… [--theme …] [--prompt "…"] [--source "…"]
                                      Add images made elsewhere as candidates
 oma-easel keep <candidate> [--name "…"] [--version-of <background>]
+oma-easel library [theme]                List a theme's backgrounds and the saved sets, as the bar panel shows them
+oma-easel apply <background> [--theme …]
+                                     Make one of a theme's backgrounds the desktop background
+oma-easel apply --set <name> [--theme …]
+                                     Apply a saved set to the connected displays
 oma-easel remove <background> [--theme …]
                                      Move a background Oma Easel added to the trash
 ```

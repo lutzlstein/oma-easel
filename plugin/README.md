@@ -4,7 +4,13 @@
 
 A bar widget for [Oma Easel](https://github.com/lutzlstein/oma-easel), the Omarchy app that generates new backgrounds for your themes, and a background renderer that shows each of your screens its own version of a background.
 
-- Click to open Oma Easel, or switch to it when it's already open.
+- Click for a panel with:
+  - **Open app** (or switch to it) and **Next background**.
+  - **Saved sets.** Click one to apply it to your displays, switching theme if it belongs to another.
+  - **Theme library.** Pick any installed theme to see its backgrounds, choose one, then Apply. Looking changes nothing; Apply switches to the theme if needed. A dot marks what the desktop shows.
+  - **Generating.** Each running batch with its theme, count and time.
+- Arrow keys and Enter work in the panel; Escape closes it.
+- Middle-click to go straight to the app.
 - While images generate, the widget shows progress (`󰏘 1/3`), and the tooltip names the theme.
 - If Oma Easel isn't installed, the widget is dimmed and clicking it opens a terminal that downloads the latest release and installs it with `sudo pacman -U`.
 
@@ -55,8 +61,8 @@ omarchy plugin add https://github.com/lutzlstein/oma-easel-plugin --enable
 
 The widget:
 
-- Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, and how many images are generating. Nothing else.
-- Runs `oma-easel`, `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation 'f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U "$f"'`.
+- Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, and what is generating, and the path of the running app. The panel shows the pictures `oma-easel library` lists.
+- Runs `oma-easel`, `oma-easel library` (when the panel opens or you pick a theme), `oma-easel apply` and `omarchy-theme-bg-next` (when you click them), `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation 'f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U "$f"'`.
 
 The renderer:
 

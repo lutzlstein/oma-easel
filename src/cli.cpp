@@ -15,6 +15,7 @@
 
 #include "backends.h"
 #include "codexgenerator.h"
+#include "desktopbridge.h"
 #include "settings.h"
 #include "library.h"
 #include "ownership.h"
@@ -23,7 +24,7 @@
 #include "themelibrary.h"
 
 namespace {
-const QStringList commands{"themes", "theme", "screens", "backends", "generate", "prompt", "import", "keep", "remove", "help"};
+const QStringList commands{"themes", "theme", "screens", "backends", "generate", "prompt", "import", "keep", "remove", "library", "apply", "help"};
 
 QTextStream &out() {
     static QTextStream stream(stdout);
@@ -534,6 +535,84 @@ int remove(const QStringList &arguments, const Paths &paths) {
         out() << "Moved " << path << " and its master to the trash.\n" << Qt::flush;
     return 0;
 }
+
+// What the bar widget's panel shows.
+int library(const QStringList &arguments, const Paths &paths) {
+    QCommandLineParser parser;
+    parser.addPositionalArgument("theme", "Theme slug or name; the current theme when left out.");
+    QString error;
+    if (!parse(parser, arguments, &error))
+        return failure(error);
+    const auto info = loadTheme(ThemeLibrary(paths), parser.positionalArguments().value(0), &error);
+    if (!info)
+        return failure(error);
+    const QVariantMap data = DesktopBridge(paths).panel(info->slug);
+    if (parser.isSet("json")) {
+        printJson(QJsonObject::fromVariantMap(data));
+        return 0;
+    }
+    auto mark = [](const QVariantMap &entry) { return entry.value("shown").toBool() ? "* " : "  "; };
+    out() << info->name << " (* on the desktop now):\n";
+    int number = 0;
+    for (const QVariant &value : data.value("images").toList()) {
+        const QVariantMap image = value.toMap();
+        out() << mark(image) << ++number << ". " << image.value("name").toString() << "  " << image.value("path").toString() << "\n";
+    }
+    out() << "\nSaved sets:\n";
+    for (const QVariant &value : data.value("sets").toList()) {
+        const QVariantMap set = value.toMap();
+        out() << mark(set) << set.value("name").toString() << "  (" << set.value("theme").toString() << ")\n";
+    }
+    out() << Qt::flush;
+    return 0;
+}
+
+int apply(const QStringList &arguments, const Paths &paths) {
+    QCommandLineParser parser;
+    parser.addPositionalArgument("background", "One of the theme's backgrounds: its path, file name, or number in `oma-easel theme`.");
+    parser.addOption({"set", "Apply this saved set instead of a background.", "name"});
+    parser.addOption({"theme", "The theme it belongs to, switched to when it isn't the current one; the current theme "
+                               "when left out.", "theme"});
+    QString error;
+    if (!parse(parser, arguments, &error))
+        return failure(error);
+    const QString background = parser.positionalArguments().value(0);
+    if (background.isEmpty() == !parser.isSet("set"))
+        return failure("Give either a background or --set NAME.");
+    const auto info = loadTheme(ThemeLibrary(paths), parser.value("theme"), &error);
+    if (!info)
+        return failure(error);
+    QString path;
+    if (!background.isEmpty()) {
+        path = resolveReference(background, *info);
+        if (path.isEmpty())
+            return failure(QString("No %1 background matches \"%2\".").arg(info->name, background));
+    }
+
+    DesktopBridge desktop(paths);
+    QEventLoop loop;
+    bool finished = false, ok = false;
+    QString message;
+    QObject::connect(&desktop, &DesktopBridge::applyFinished, &loop, [&](bool success, const QString &text) {
+        finished = true;
+        ok = success;
+        message = text;
+        loop.quit();
+    });
+    if (path.isEmpty())
+        desktop.applySet(info->slug, parser.value("set"));
+    else
+        desktop.applyBackground(path, info->slug);
+    if (!finished)
+        loop.exec();
+    if (!ok)
+        return failure(message);
+    if (parser.isSet("json"))
+        printJson(QJsonObject{{"theme", info->slug}, {"message", message}});
+    else
+        out() << message << "\n" << Qt::flush;
+    return 0;
+}
 }
 
 bool Cli::handles(const QStringList &arguments) {
@@ -559,6 +638,11 @@ QString Cli::usage() {
            "                         Add images made elsewhere as candidates\n"
            "  keep <candidate> [--name \"...\"] [--version-of <background>]\n"
            "                         Keep a candidate as a background for its theme\n"
+           "  library [theme]        List a theme's backgrounds and the saved sets, as the bar panel shows them\n"
+           "  apply <background> [--theme ...]\n"
+           "                         Make one of a theme's backgrounds the desktop background\n"
+           "  apply --set <name> [--theme ...]\n"
+           "                         Apply a saved set to the connected displays\n"
            "  remove <background> [--theme ...]\n"
            "                         Move a background Oma Easel added to the trash\n\n"
            "Every command takes --json. Run `oma-easel <command> --help` for its options.\n";
@@ -586,6 +670,10 @@ int Cli::run(const QStringList &arguments, const Paths &paths) {
         return import(rest, paths);
     if (command == "keep")
         return keep(rest, paths);
+    if (command == "library")
+        return library(rest, paths);
+    if (command == "apply")
+        return apply(rest, paths);
     if (command == "remove")
         return remove(rest, paths);
     if (command == "--version" || command == "-v") {
