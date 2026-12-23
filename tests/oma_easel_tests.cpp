@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJSValue>
+#include <QQmlExpression>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -2554,6 +2555,9 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-save"), "click"));
         QTRY_VERIFY(dialog->property("visible").toBool());
         QCOMPARE(window->findChild<QObject *>("set-name")->property("text").toString(), QString("Green hills set"));
+        // Its buttons are its own again, not the Apply prompt's.
+        QQmlExpression saveLabel(qmlContext(dialog), dialog, "standardButton(2048).text + '|' + standardButton(8388608)");
+        QCOMPARE(saveLabel.evaluate().toString(), QString("Save|null"));
         QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
         const QVariantList sets = desktop.collect().value("sets").toList();
         QCOMPARE(sets.size(), 1);
