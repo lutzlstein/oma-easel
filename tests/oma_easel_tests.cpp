@@ -2601,6 +2601,100 @@ private slots:
         qunsetenv("XDG_DATA_HOME");
     }
 
+    // What the bar widget's panel lists and applies.
+    void panelListsAndAppliesAThemesLibrary()
+    {
+        QTemporaryDir dir;
+        const Paths paths = Paths::underRoot(dir.path());
+        for (const QString &slug : {QString("nord"), QString("jade-horse")})
+            write(paths.stockThemes + "/" + slug + "/colors.toml", "accent = \"#81a1c1\"\n");
+        write(paths.currentThemeName, "nord\n");
+        const QString lake = paths.stockThemes + "/nord/backgrounds/1-lake.png";
+        const QString harbor = paths.userBackgrounds + "/jade-horse/7-misty-harbor.png";
+        const QString tall = paths.userBackgrounds + "/jade-horse/9x16/7-misty-harbor.png";
+        QImage image(120, 50, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        for (const QString &path : {lake, harbor, tall}) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QVERIFY(image.save(path));
+        }
+        const QString link = QFileInfo(paths.currentThemeName).absolutePath() + "/background";
+        QVERIFY(QFile::link(lake, link));
+        auto url = [](const QString &path) { return QUrl::fromLocalFile(path).toString(); };
+        const QJsonObject set{{"name", "Harbor"}, {"theme", "jade-horse"}, {"background", url(harbor)},
+                              {"displays", QJsonObject{{"DP-3", url(harbor)}, {"DP-2", url(tall)}}}};
+        const QJsonObject lost{{"name", "Lost"}, {"theme", "nord"}, {"background", url(dir.filePath("gone.png"))},
+                               {"displays", QJsonObject()}};
+        write(paths.data + "/sets.json", QJsonDocument(QJsonArray{set, lost}).toJson());
+
+        const QString log = dir.filePath("commands.log");
+        auto script = [&](const QString &name, const QByteArray &body) {
+            write(dir.filePath(name), "#!/bin/sh\n" + body);
+            QVERIFY(QFile::setPermissions(dir.filePath(name), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        };
+        script("bg-set", "ln -sfn \"$1\" '" + link.toUtf8() + "'\n");
+        script("theme-set", "echo \"theme $1\" >> '" + log.toUtf8() + "'\nprintf '%s\\n' \"$1\" > '"
+                                + paths.currentThemeName.toUtf8() + "'\n");
+        script("shell", "echo \"$*\" >> '" + log.toUtf8() + "'\n[ \"$2\" = shown ] && printf 'DP-3\\t%s\\nDP-2\\t%s\\n' '"
+                            + harbor.toUtf8() + "' '" + tall.toUtf8() + "'\nexit 0\n");
+        DesktopBridge::Options options;
+        options.commands = {"true", dir.filePath("bg-set"), dir.filePath("theme-set"), dir.filePath("shell")};
+        options.monitors = QList<Monitor>{{"DP-2", 1440, 2560}, {"DP-3", 3440, 1440}};
+        options.verifyInterval = 10;
+        DesktopBridge desktop(paths, options);
+
+        // The current theme by default, with what the desktop shows marked;
+        // a set with a missing image is left out, and nothing is recorded.
+        QVariantMap data = desktop.panel();
+        QCOMPARE(data.value("theme").toString(), QString("nord"));
+        QCOMPARE(data.value("themes").toList().size(), 2);
+        QCOMPARE(data.value("images").toList().size(), 1);
+        const QVariantMap first = data.value("images").toList().first().toMap();
+        QCOMPARE(first.value("name").toString(), QString("Lake"));
+        QCOMPARE(first.value("kind").toString(), QString("original"));
+        QVERIFY(first.value("shown").toBool());
+        QVERIFY(QFileInfo(first.value("thumb").toString()).isFile());
+        QCOMPARE(data.value("sets").toList().size(), 1);
+        QVERIFY(!QFileInfo::exists(paths.data + "/launches.json"));
+        // Another theme: its versions for other shapes aren't listed.
+        data = desktop.panel("jade-horse");
+        QCOMPARE(data.value("current").toString(), QString("nord"));
+        QCOMPARE(data.value("images").toList().size(), 1);
+        QCOMPARE(data.value("images").toList().first().toMap().value("kind").toString(), QString("saved"));
+
+        // A background has to be the theme's, and a set has to exist.
+        QSignalSpy done(&desktop, &DesktopBridge::applyFinished);
+        desktop.applyBackground(lake, "jade-horse");
+        QVERIFY(!done.takeFirst().at(0).toBool());
+        desktop.applySet("nord", "Harbor");
+        QVERIFY(!done.takeFirst().at(0).toBool());
+        QCOMPARE(QFileInfo(link).symLinkTarget(), lake);
+
+        // Applying one from another theme switches first, and ends another
+        // process's preview for good.
+        write(paths.data + "/preview.json", "{}");
+        desktop.applyBackground(harbor, "jade-horse");
+        QCOMPARE(done.size(), 1);
+        QVERIFY2(done.first().at(0).toBool(), qPrintable(done.first().at(1).toString()));
+        done.clear();
+        QCOMPARE(ThemeLibrary(paths).currentSlug(), QString("jade-horse"));
+        QCOMPARE(QFileInfo(link).symLinkTarget(), harbor);
+        QVERIFY(!QFileInfo::exists(paths.data + "/preview.json"));
+
+        // A set goes on the displays it was saved for; with another one
+        // connected, its background and versions do instead.
+        write(paths.currentThemeName, "nord\n");
+        desktop.applySet("jade-horse", "Harbor");
+        QTRY_COMPARE(done.size(), 1);
+        QCOMPARE(done.first().at(1).toString(), QString("Switched to jade-horse. Applied to 2 display(s)."));
+        options.monitors->append(Monitor{"DP-9", 1920, 1080});
+        DesktopBridge more(paths, options);
+        QSignalSpy moreDone(&more, &DesktopBridge::applyFinished);
+        more.applySet("jade-horse", "Harbor");
+        QCOMPARE(moreDone.size(), 1);
+        QVERIFY2(moreDone.first().at(0).toBool(), qPrintable(moreDone.first().at(1).toString()));
+    }
+
     void dashboardAppliesEachDisplaysImage()
     {
         QTemporaryDir dir;

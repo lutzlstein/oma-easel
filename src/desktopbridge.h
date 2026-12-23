@@ -61,6 +61,11 @@ public:
     // Themes, images, origins and displays, in the shape the dashboard
     // has always read them.
     QVariantMap collect() const;
+    // One theme's backgrounds, and every saved set, for the bar widget's
+    // panel: {current, theme, themeName, shown, themes, images, sets}, with
+    // local paths and small copies ("thumb") ready to show. Unlike collect()
+    // it isn't a launch: it records nothing. No theme means the current one.
+    QVariantMap panel(const QString &theme = QString()) const;
     bool perScreen() const;
     QString rendererMessage() const { return m_rendererMessage; }
     // Installs or updates the bundled background renderer plugin and enables
@@ -82,6 +87,14 @@ public:
     // saves versions in that theme. Finishes with applyFinished, also when
     // nothing was changed.
     Q_INVOKABLE void apply(const QVariantList &assignments, const QString &theme = QString());
+    // Makes `path`, one of `theme`'s backgrounds, the desktop background,
+    // switching to the theme first when needed. Each display shows its
+    // version of it, as when Omarchy's background cycle reaches it. Copies
+    // nothing. Finishes with applyFinished.
+    void applyBackground(const QString &path, const QString &theme);
+    // Applies a saved set to the displays connected now: as apply() does when
+    // it has an image for each of them, else its background with versions.
+    void applySet(const QString &theme, const QString &name);
     // Saves the set as one of the theme's backgrounds, with a version for
     // each other shape, so the theme's background cycle shows the whole set.
     // Returns {ok, message, set, files}; the set is also recorded for the
@@ -148,6 +161,10 @@ private:
     QString exportInto(const QString &theme, const QString &path, const QString &name, const Target &shape,
                        bool reuse, QString *error) const;
     QString backgroundLink() const;
+    // The theme's own file for one in Omarchy's copy of the active theme,
+    // which the next theme replaces; any other path, resolved.
+    QString lastingPath(const QString &path) const;
+    QVariantList presentSets() const;
     bool reduceMotion() const;
     QString markerPath() const { return m_paths.data + "/preview.json"; }
     void restore(const QJsonObject &before, bool background);
