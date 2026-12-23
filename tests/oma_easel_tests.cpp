@@ -20,6 +20,7 @@
 #include "keystore.h"
 #include "settings.h"
 #include "codexgenerator.h"
+#include "colormatch.h"
 #include "desktopbridge.h"
 #include "library.h"
 #include "promptbuilder.h"
@@ -201,16 +202,21 @@ private slots:
         QVERIFY(companion.contains("Paint the same scene again for a tall portrait screen"));
         QVERIFY(!companion.contains("ignored"));
         // A companion in a set paints its own scene to match the main.
-        const QString matched = PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait);
+        const QString matched = PromptBuilder::buildCompanion("a lighthouse", {"#16242d", "#8bc9eb"}, "dark, cool, muted blue", 1, portrait);
         QVERIFY(matched.contains("main wallpaper of a matching set"));
         QVERIFY(matched.contains("companion for a tall portrait screen"));
         QVERIFY(matched.contains("Scene: a lighthouse"));
         QVERIFY(matched.contains("(1440x2560)"));
         QVERIFY(matched.contains("composed again for this frame"));
+        // Its colors are the main's, not the theme's.
+        QVERIFY(matched.contains("main wallpaper's exact colors"));
+        QVERIFY(matched.contains("overall tone is dark, cool, muted blue"));
+        QVERIFY(matched.contains("#16242d, #8bc9eb"));
+        QVERIFY(!matched.contains("theme colors"));
         // The Companion panel's relationships say how it relates to the main.
-        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "extend").contains("beyond its edges"));
-        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "view").contains("another viewpoint"));
-        const QString complement = PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "complement");
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "extend").contains("beyond its edges"));
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "view").contains("another viewpoint"));
+        const QString complement = PromptBuilder::buildCompanion("a lighthouse", {}, {}, 1, portrait, "complement");
         QVERIFY(complement.contains("complements the main wallpaper"));
         QVERIFY(!complement.contains("composed again"));
     }
@@ -1756,6 +1762,39 @@ private slots:
         QCOMPARE(window->property("staged").toList(), (QVariantList{0, 1}));
     }
 
+    // A companion's colors are moved toward its main's, in place.
+    void companionsTakeTheMainsTint()
+    {
+        QTemporaryDir dir;
+        QImage main(80, 40, QImage::Format_RGB32), companion(40, 80, QImage::Format_RGB32);
+        for (int y = 0; y < 40; ++y)
+            for (int x = 0; x < 80; ++x)
+                main.setPixelColor(x, y, QColor(20 + x / 4, 34 + y / 4, 50 + x / 8));
+        for (int y = 0; y < 80; ++y)
+            for (int x = 0; x < 40; ++x)
+                companion.setPixelColor(x, y, QColor(60 + y / 4, 50 + x / 4, 40 + y / 8));
+        const QString mainPath = dir.filePath("main.png"), companionPath = dir.filePath("companion.png");
+        QVERIFY(main.save(mainPath));
+        QVERIFY(companion.save(companionPath));
+        const ColorMatch::Stats want = ColorMatch::measure(mainPath), before = ColorMatch::measure(companionPath);
+        QString error;
+        QVERIFY2(ColorMatch::transfer(mainPath, companionPath, 0.85, &error), qPrintable(error));
+        const ColorMatch::Stats after = ColorMatch::measure(companionPath);
+        auto distance = [](const ColorMatch::Stats &a, const ColorMatch::Stats &b) {
+            return std::hypot(a.mean[0] - b.mean[0], a.mean[1] - b.mean[1], a.mean[2] - b.mean[2]);
+        };
+        QVERIFY(distance(after, want) < distance(before, want) * 0.3);
+        // Still the companion: its own size and format.
+        QCOMPARE(QImage(companionPath).size(), QSize(40, 80));
+        QCOMPARE(QImageReader(companionPath).format(), QByteArray("png"));
+        // A dark, cool picture says so, and names its colors.
+        QCOMPARE(ColorMatch::tone(mainPath).left(10), QString("dark, cool"));
+        const QStringList colors = ColorMatch::dominant(mainPath, 3);
+        QVERIFY(!colors.isEmpty() && colors.size() <= 3);
+        QVERIFY(colors.first().startsWith('#'));
+        QVERIFY(!ColorMatch::transfer(dir.filePath("missing.png"), companionPath, 0.85, &error));
+    }
+
     // Output's Companion set: candidates for the main, the main chosen, a
     // prompt for the other screen, and the set saves itself.
     void dashboardMakesACompanionSet()
@@ -1876,6 +1915,8 @@ private slots:
         QVERIFY(prompt.contains("main wallpaper of a matching set"));
         QVERIFY(prompt.contains("Scene: a lighthouse on green hills"));
         QVERIFY(prompt.contains("complements the main wallpaper"));
+        QVERIFY(prompt.contains("main wallpaper's exact colors"));
+        QVERIFY(!prompt.contains("Build the color palette from these theme colors"));
         QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
 
         // ...and the set is staged and saved, the main recorded as such.

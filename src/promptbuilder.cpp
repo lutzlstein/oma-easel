@@ -40,8 +40,8 @@ QString PromptBuilder::build(const QString &scene, const QMap<QString, QString> 
     return parts.join("\n\n");
 }
 
-QString PromptBuilder::buildCompanion(const QString &scene, const QMap<QString, QString> &colors, int referenceCount,
-                                      const Target &target, const QString &intent) {
+QString PromptBuilder::buildCompanion(const QString &scene, const QStringList &mainColors, const QString &mainTone,
+                                      int referenceCount, const Target &target, const QString &intent) {
     static const QHash<QString, QString> relations{
         {"extend", "Extend the main wallpaper's scene beyond its edges for this frame."},
         {"view", "Show the same place as the main wallpaper from another viewpoint."},
@@ -56,7 +56,16 @@ QString PromptBuilder::buildCompanion(const QString &scene, const QMap<QString, 
                       relations.contains(intent) ? relations.value(intent) + " "
                                                  : QString("Keep the main wallpaper's subject and setting, composed again for this frame. ")) +
              (referenceCount > 1 ? QString(" Any other attached images are style references only.") : QString());
-    finish(parts, scene, colors, target);
+    // The theme's palette would pull the companion away from the main.
+    QString color = "Use the main wallpaper's exact colors and grading: the same white balance, tint, saturation, "
+                    "brightness, and contrast, so the two look lit by the same light. Do not shift toward any other "
+                    "palette.";
+    if (!mainTone.isEmpty())
+        color += " Its overall tone is " + mainTone + ".";
+    if (!mainColors.isEmpty())
+        color += " Its main colors, most common first: " + mainColors.join(", ") + ".";
+    parts << color;
+    finish(parts, scene, {}, target);
     return parts.join("\n\n");
 }
 

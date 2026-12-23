@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 dbus network
+QT += core gui qml quick quickcontrols2 dbus network concurrent
 
 CONFIG += c++17 release
 TARGET = oma-easel
@@ -23,7 +23,8 @@ HEADERS += \
     src/cli.h \
     src/desktopbridge.h \
     src/rendererplugin.h \
-    src/thumbnails.h
+    src/thumbnails.h \
+    src/colormatch.h
 
 SOURCES += \
     src/main.cpp \
@@ -44,6 +45,7 @@ SOURCES += \
     src/cli.cpp \
     src/desktopbridge.cpp \
     src/rendererplugin.cpp \
-    src/thumbnails.cpp
+    src/thumbnails.cpp \
+    src/colormatch.cpp
 
 RESOURCES += src/resources.qrc

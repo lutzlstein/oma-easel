@@ -9,6 +9,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDirIterator>
+#include <QFutureWatcher>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QUrl>
 #include <QGuiApplication>
 #include <QImageReader>
@@ -21,6 +23,7 @@
 #include <algorithm>
 
 #include "codexgenerator.h"
+#include "colormatch.h"
 #include "keystore.h"
 #include "promptbuilder.h"
 
@@ -936,7 +939,8 @@ void Studio::startBatch(const QList<Target> &shapes, bool recompose, const QStri
                 m_candidates.last().error = error;
                 continue;
             }
-            m_jobs.append({generator, m_theme.slug, m_batch, m_batchScene, path, total, QDateTime::currentDateTime()});
+            m_jobs.append({generator, m_theme.slug, m_batch, m_batchScene, path, total, QDateTime::currentDateTime(),
+                           m_matchTo});
             connect(generator, &Generator::finished, this, [this, generator](const QString &) { jobEnded(generator, true, {}); });
             connect(generator, &Generator::failed, this, [this, generator](const QString &error) { jobEnded(generator, false, error); });
             generator->start({prompt, m_references, path});
@@ -986,6 +990,27 @@ void Studio::jobEnded(Generator *generator, bool ok, const QString &error) {
     for (int i = 0; i < m_jobs.size(); ++i) {
         if (m_jobs.at(i).generator != generator)
             continue;
+        // A companion takes on its main's tint before anyone sees it, off
+        // the UI thread (a large image takes seconds); the job stays pending
+        // until then. The image is kept either way.
+        if (ok && !m_jobs.at(i).matchTo.isEmpty()) {
+            const QString reference = m_jobs.at(i).matchTo, path = m_jobs.at(i).path;
+            m_jobs[i].matchTo.clear();
+            auto *watcher = new QFutureWatcher<QString>(this);
+            connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, generator] {
+                const QString problem = watcher->result();
+                watcher->deleteLater();
+                if (!problem.isEmpty())
+                    qWarning("%s", qPrintable(problem));
+                jobEnded(generator, true, {});
+            });
+            watcher->setFuture(QtConcurrent::run([reference, path] {
+                QString problem;
+                ColorMatch::transfer(reference, path, 0.85, &problem);
+                return problem;
+            }));
+            return;
+        }
         const Job job = m_jobs.takeAt(i);
         generator->deleteLater();
         if (job.batch == m_batch)
@@ -1226,6 +1251,10 @@ void Studio::generateCompanions(const QString &mainImage, const QVariantList &co
     QString mainScene = sceneOf(main);
     if (mainScene.isEmpty())
         mainScene = tr("the scene in the attached image");
+    // The main's own colors, for the prompts; once made, each companion's
+    // colors are moved toward the main's as well.
+    const QStringList colors = ColorMatch::dominant(main, 6);
+    const QString tone = ColorMatch::tone(main);
     // One image per shape: screens of one shape show the same picture.
     QList<Target> shapes;
     QHash<QString, QString> prompts;
@@ -1236,8 +1265,8 @@ void Studio::generateCompanions(const QString &mainImage, const QVariantList &co
             continue;
         const QString scene = slot.value("scene").toString().trimmed();
         shapes << shape;
-        prompts.insert(shape.key(), PromptBuilder::buildCompanion(scene.isEmpty() ? mainScene : scene, m_theme.colors,
-                                                                  1, shape, slot.value("intent").toString()));
+        prompts.insert(shape.key(), PromptBuilder::buildCompanion(scene.isEmpty() ? mainScene : scene, colors, tone, 1,
+                                                                  shape, slot.value("intent").toString()));
     }
     if (shapes.isEmpty()) {
         setMessage(tr("Choose at least one screen for a companion."));
@@ -1249,7 +1278,9 @@ void Studio::generateCompanions(const QString &mainImage, const QVariantList &co
     m_change.clear();
     const int count = m_count;
     m_count = 1;
+    m_matchTo = main;
     startBatch(shapes, true, main, {}, prompts);
+    m_matchTo.clear();
     m_count = count;
 }
 
