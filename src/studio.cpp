@@ -1237,7 +1237,7 @@ void Studio::generateCompanions(const QString &mainImage, const QVariantList &co
         const QString scene = slot.value("scene").toString().trimmed();
         shapes << shape;
         prompts.insert(shape.key(), PromptBuilder::buildCompanion(scene.isEmpty() ? mainScene : scene, m_theme.colors,
-                                                                  1, shape));
+                                                                  1, shape, slot.value("intent").toString()));
     }
     if (shapes.isEmpty()) {
         setMessage(tr("Choose at least one screen for a companion."));

@@ -206,6 +206,13 @@ private slots:
         QVERIFY(matched.contains("companion for a tall portrait screen"));
         QVERIFY(matched.contains("Scene: a lighthouse"));
         QVERIFY(matched.contains("(1440x2560)"));
+        QVERIFY(matched.contains("composed again for this frame"));
+        // The Companion panel's relationships say how it relates to the main.
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "extend").contains("beyond its edges"));
+        QVERIFY(PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "view").contains("another viewpoint"));
+        const QString complement = PromptBuilder::buildCompanion("a lighthouse", {}, 1, portrait, "complement");
+        QVERIFY(complement.contains("complements the main wallpaper"));
+        QVERIFY(!complement.contains("composed again"));
     }
 
     void generatesForEachShapeAndKeepsVersions()
@@ -1849,6 +1856,12 @@ private slots:
         QQuickItem *slotScene = nullptr;
         QTRY_VERIFY((slotScene = findItem(quick->contentItem(), "companion-scene-0")) && slotScene->isVisible());
         slotScene->setProperty("text", "a lighthouse on green hills");
+        // Step 3 offers the Companion panel's relationships for each screen.
+        QQuickItem *relation = findItem(quick->contentItem(), "companion-relation-0");
+        QVERIFY(relation && relation->isVisible());
+        QCOMPARE(relation->property("count").toInt(), 4);
+        QCOMPARE(relation->property("currentIndex").toInt(), 0);
+        QMetaObject::invokeMethod(relation, "activated", Q_ARG(int, 3));
 
         // Then one companion is made, painted to match the main...
         QVERIFY(QMetaObject::invokeMethod(window, "generate"));
@@ -1857,6 +1870,7 @@ private slots:
         const QString prompt = Library::readBatch(companionBatch).value("prompt").toString();
         QVERIFY(prompt.contains("main wallpaper of a matching set"));
         QVERIFY(prompt.contains("Scene: a lighthouse on green hills"));
+        QVERIFY(prompt.contains("complements the main wallpaper"));
         QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
 
         // ...and the set is staged and saved, the main recorded as such.

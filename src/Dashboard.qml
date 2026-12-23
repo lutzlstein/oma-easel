@@ -650,6 +650,10 @@ ApplicationWindow {
     // companionFlow: null, or {stage: "main" | "prompts" | "making", screen,
     // scene, main (an art index), slots: [{screen, scene}], paths: [{path,
     // monitors}]}.
+    // How a companion relates to its source, in the Companion panel and in a
+    // companion set's step 3; relationIntents are what the studio is told.
+    readonly property var relationNames: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
+    readonly property var relationIntents: ["recompose", "extend", "view", "complement"]
     property bool companionOutput: false
     property var companionFlow: null
     // Waiting for the main: every result offers "Use as main".
@@ -699,7 +703,7 @@ ApplicationWindow {
             screen: target,
             scene: base,
             main: art,
-            slots: companionSlots(target).map(i => ({screen: i, scene: base})),
+            slots: companionSlots(target).map(i => ({screen: i, scene: base, relation: relationship})),
             paths: []
         };
         notify("Main chosen · now describe the companion for " + companionSlots(target).map(slotScreens).join(" and ") + ", then Generate companions");
@@ -725,7 +729,8 @@ ApplicationWindow {
         }
         studio.generateCompanions(localPath(pics[flow.main]), flow.slots.map(s => ({
             monitor: screens[s.screen].name,
-            scene: s.scene
+            scene: s.scene,
+            intent: relationIntents[s.relation || 0]
         })));
         const made = studio.candidates.map(c => ({path: c.path, monitors: c.monitors}));
         if (!studio.busy || !made.length)
@@ -2174,7 +2179,7 @@ ApplicationWindow {
                                 id: relations
                                 visible: mode === 2 && companionStep !== 3
                                 Layout.fillWidth: true
-                                model: ["Same scene, recomposed", "Extended scene", "Another view", "Complementary artwork"]
+                                model: relationNames
                                 currentIndex: relationship
                                 onActivated: i => relationship = i
                             }
@@ -2354,25 +2359,33 @@ ApplicationWindow {
                                     objectName: "companion-steps"
                                     Layout.fillWidth: true
                                     spacing: 4
+                                    // One line each, on one baseline, every bar level.
                                     Repeater {
-                                        model: ["1 Generate main options", "2 Pick the main", "3 Write companions"]
-                                        Txt {
+                                        model: ["Main options", "Pick main", "Companions"]
+                                        Item {
                                             required property string modelData
                                             required property int index
                                             Layout.fillWidth: true
                                             Layout.preferredWidth: 1
-                                            horizontalAlignment: Text.AlignHCenter
-                                            wrapMode: Text.Wrap
-                                            font.pixelSize: 11
-                                            font.bold: companionStep === index + 1
-                                            color: companionStep === index + 1 ? highlight : companionStep > index + 1 ? ink : subtle
-                                            text: (companionStep > index + 1 ? "✓ " : "") + modelData
+                                            implicitHeight: 26
+                                            Txt {
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                anchors.verticalCenterOffset: -2
+                                                horizontalAlignment: Text.AlignHCenter
+                                                elide: Text.ElideRight
+                                                font.pixelSize: 11
+                                                font.bold: companionStep === parent.index + 1
+                                                color: companionStep === parent.index + 1 ? highlight : companionStep > parent.index + 1 ? ink : subtle
+                                                // A done step's tick takes the place of its number.
+                                                text: (companionStep > parent.index + 1 ? "✓" : parent.index + 1) + " " + parent.modelData
+                                            }
                                             Rectangle {
-                                                anchors.top: parent.bottom
-                                                anchors.topMargin: 3
+                                                anchors.bottom: parent.bottom
                                                 width: parent.width
                                                 height: 2
-                                                color: companionStep === index + 1 ? highlight : line
+                                                color: companionStep === parent.index + 1 ? highlight : line
                                             }
                                         }
                                     }
@@ -2485,6 +2498,18 @@ ApplicationWindow {
                                         Txt {
                                             text: "Companion · " + slotScreens(modelData.screen) + "   " + Math.round(screens[modelData.screen].w) + " × " + Math.round(screens[modelData.screen].h)
                                             color: subtle
+                                        }
+                                        // The Companion panel's choices, for this screen.
+                                        Pick {
+                                            objectName: "companion-relation-" + index
+                                            Layout.fillWidth: true
+                                            enabled: companionPanel.stage === "prompts"
+                                            model: relationNames
+                                            currentIndex: modelData.relation || 0
+                                            onActivated: i => {
+                                                if (companionFlow && companionFlow.slots[index])
+                                                    companionFlow.slots[index].relation = i;
+                                            }
                                         }
                                         TextArea {
                                             id: slotScene
