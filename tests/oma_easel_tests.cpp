@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJSValue>
+#include <QQmlExpression>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -2395,7 +2396,7 @@ private slots:
     }
 
     // Output's Companion set: candidates for the main, the main chosen, a
-    // prompt for the other screen, and the set saves itself.
+    // prompt for the other screen, and the set staged; only Save set saves it.
     void dashboardMakesACompanionSet()
     {
         if (QStandardPaths::findExecutable("magick").isEmpty())
@@ -2518,12 +2519,63 @@ private slots:
         QVERIFY(!prompt.contains("Build the color palette from these theme colors"));
         QCOMPARE(studio.references().value(0), window->property("pics").toList().at(main).toUrl().toLocalFile());
 
-        // ...and the set is staged and saved, the main recorded as such.
+        // ...and the set is staged, not saved. Preview, Save set and Apply all
+        // work on it, in any order.
         // The next set starts fresh, from step 1.
         QTRY_COMPARE_WITH_TIMEOUT(window->property("companionStep").toInt(), 1, 10000);
         QVERIFY(window->property("companionOutput").toBool());
+        QTRY_VERIFY(window->property("message").toString().startsWith("Companions ready"));
+        QVERIFY(desktop.collect().value("sets").toList().isEmpty());
+        QVERIFY(window->property("sets").toList().isEmpty());
+        QCOMPARE(window->property("staged").toList().at(wide).toInt(), main);
+        QVERIFY(window->property("staged").toList().at(1 - wide).toInt() != main);
+        for (const char *name : {"stage-preview", "stage-save", "stage-apply"}) {
+            QQuickItem *stage = findItem(quick->contentItem(), name);
+            QVERIFY(stage && stage->isVisible() && stage->isEnabled());
+        }
+        // Apply offers to save the set first. Cancel leaves everything be;
+        // applying without saving goes ahead and saves none.
+        QObject *dialog = window->findChild<QObject *>("save-set");
+        QVERIFY(dialog);
+        QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-apply"), "click"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(QMetaObject::invokeMethod(dialog, "reject"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QVERIFY(window->property("applying").isNull());
+        QVERIFY(!window->property("applyAfterSave").toBool());
+        QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-apply"), "click"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QSignalSpy applied(&desktop, &DesktopBridge::applyFinished);
+        QVERIFY(QMetaObject::invokeMethod(dialog, "discarded"));
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QTRY_COMPARE(applied.size(), 1);
+        QTRY_VERIFY(window->property("applying").isNull());
+        QVERIFY(desktop.collect().value("sets").toList().isEmpty());
+        // Save set suggests the scene's name and records the main.
+        QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-save"), "click"));
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        QCOMPARE(window->findChild<QObject *>("set-name")->property("text").toString(), QString("Green hills set"));
+        // Its buttons are its own again, not the Apply prompt's.
+        QQmlExpression saveLabel(qmlContext(dialog), dialog, "standardButton(2048).text + '|' + standardButton(8388608)");
+        QCOMPARE(saveLabel.evaluate().toString(), QString("Save|null"));
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
         const QVariantList sets = desktop.collect().value("sets").toList();
         QCOMPARE(sets.size(), 1);
+        // Saved now, so Apply asks nothing.
+        QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-apply"), "click"));
+        QVERIFY(!window->property("applyAfterSave").toBool());
+        QTRY_COMPARE(applied.size(), 2);
+        // Save and apply does both.
+        window->setProperty("staged", QVariantList{main, main});
+        QVERIFY(QMetaObject::invokeMethod(findItem(quick->contentItem(), "stage-apply"), "click"));
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        window->findChild<QObject *>("set-name")->setProperty("text", "Twins");
+        QVERIFY(QMetaObject::invokeMethod(dialog, "accept"));
+        QCOMPARE(window->property("sets").toList().size(), 2);
+        QTRY_COMPARE(applied.size(), 3);
+        QVERIFY(desktop.deleteSet("nord", "Twins", false).value("ok").toBool());
+        window->setProperty("sets", QVariantList{window->property("sets").toList().at(0)});
+        window->setProperty("staged", window->property("sets").toList().at(0).toMap().value("items"));
         const QVariantMap set = sets.at(0).toMap();
         QCOMPARE(set.value("name").toString(), QString("Green hills set"));
         QCOMPARE(set.value("main").toString(), set.value("displays").toMap().value("DP-3").toString());
