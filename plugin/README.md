@@ -6,7 +6,7 @@ A bar widget for [Oma Easel](https://github.com/lutzlstein/oma-easel), the Omarc
 
 - Click to open Oma Easel, or switch to it when it's already open.
 - While images generate, the widget shows progress (`󰏘 1/3`), and the tooltip names the theme.
-- If Oma Easel isn't installed, the widget is dimmed and clicking it opens a terminal that installs the latest release with `sudo pacman -U`.
+- If Oma Easel isn't installed, the widget is dimmed and clicking it opens a terminal that downloads the latest release and installs it with `sudo pacman -U`.
 
 ## Per-screen backgrounds
 
@@ -56,7 +56,7 @@ omarchy plugin add https://github.com/lutzlstein/oma-easel-plugin --enable
 The widget:
 
 - Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, and how many images are generating. Nothing else.
-- Runs `oma-easel`, `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation "sudo pacman -U https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst"`.
+- Runs `oma-easel`, `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation 'f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U "$f"'`.
 
 The renderer:
 
