@@ -33,6 +33,7 @@ SOURCES += \
     src/themelibrary.cpp \
     src/screens.cpp \
     src/promptbuilder.cpp \
+    src/generator.cpp \
     src/codexgenerator.cpp \
     src/library.cpp \
     src/backends.cpp \

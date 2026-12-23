@@ -1,5 +1,7 @@
 #include "colormatch.h"
 
+#include "generator.h"
+
 #include <QColor>
 #include <QFileInfo>
 #include <QHash>
@@ -158,6 +160,8 @@ bool ColorMatch::transfer(const QString &reference, const QString &target, doubl
         return false;
     }
     QImageWriter writer(&file, format.isEmpty() ? QFileInfo(target).suffix().toLatin1() : format);
+    if (writer.format() == "png")
+        writer.setQuality(Generator::PngQuality);
     if (!writer.write(image) || !file.commit()) {
         if (error)
             *error = QObject::tr("Could not write %1: %2").arg(target, writer.errorString());
