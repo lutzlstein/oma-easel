@@ -1,0 +1,14 @@
+# How Omarchy app stores list this app: OmaStore and Oma Apps both read it.
+kind = "app"
+name = "Oma Easel"
+summary = "Generate new backgrounds for your Omarchy themes, in each theme's own style and sized for your screens"
+categories = ["Graphics", "Utility"]
+icon = "pkgbuild/oma-easel.svg"
+screenshots = [
+  "docs/dashboard-2026-12.webp",
+  "docs/example-kanagawa.webp",
+]
+
+[linux.x86_64]
+asset = "oma-easel-x86_64.pkg.tar.zst"
+exec = "usr/bin/oma-easel"
