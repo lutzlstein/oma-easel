@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.lutzlstein.oma-easel",
   "name": "Oma Easel",
-  "version": "0.5.0",
+  "version": "0.5.3",
   "author": "lutzlstein",
   "license": "MIT",
   "description": "Bar companion for the Oma Easel app, and a background renderer that shows each screen its own version of a background.",

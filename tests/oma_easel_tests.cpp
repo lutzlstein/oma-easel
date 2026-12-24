@@ -1267,6 +1267,17 @@ private slots:
         result = RendererPlugin::ensure(options);
         QVERIFY(result.ready && result.enabled && !result.updated);
 
+        // A checkout from `omarchy plugin add` keeps its own files.
+        QVERIFY(QDir().mkpath(installed + "/.git"));
+        write(installed + "/Background.qml", "from git");
+        QFile::remove(state);
+        result = RendererPlugin::ensure(options);
+        QVERIFY2(result.ready, qPrintable(result.message));
+        QVERIFY(result.enabled && !result.updated);
+        QFile checkout(installed + "/Background.qml");
+        QVERIFY(checkout.open(QIODevice::ReadOnly));
+        QCOMPARE(checkout.readAll(), QByteArray("from git"));
+
         // No omarchy: not ready, and says why.
         options.commands.omarchy = dir.filePath("missing");
         result = RendererPlugin::ensure(options);

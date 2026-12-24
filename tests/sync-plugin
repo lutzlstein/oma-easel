@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Checks bin/sync-plugin on throwaway repositories: the pinned release is written
+# into the widget and the Install section, and anything unclear stops it.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@localhost GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@localhost
+fail() { echo "tests/sync-plugin: $*" >&2; exit 1; }
+commit() { git -C "$1" add -A && git -C "$1" commit -qm test; }
+
+old=$(printf 'a%.0s' {1..64})
+new=$(printf 'b%.0s' {1..64})
+
+# The app's repository, with this checkout's plugin/ and script.
+mkdir -p "$work/app/bin" "$work/plugin"
+cp -R "$root/plugin" "$work/app/"
+cp "$root/bin/sync-plugin" "$work/app/bin/"
+git -C "$work/app" init -q
+commit "$work/app"
+
+cat > "$work/plugin/README.md" <<README
+# Plugin
+
+## Install
+
+curl -fLO https://github.com/lutzlstein/oma-easel/releases/download/v0.0.1/oma-easel-x86_64.pkg.tar.zst
+echo "$old  oma-easel-x86_64.pkg.tar.zst" | sha256sum -c
+
+## Remove
+README
+echo own > "$work/plugin/preview.png"
+git -C "$work/plugin" init -q
+commit "$work/plugin"
+
+sync() { "$work/app/bin/sync-plugin" HEAD "$work/plugin" "$@"; }
+
+sync 9.8.7 "$new"
+grep -qx "  readonly property string appVersion: \"9.8.7\"" "$work/plugin/BarWidget.qml" || fail "the widget's version isn't pinned"
+grep -qx "  readonly property string appSha256: \"$new\"" "$work/plugin/BarWidget.qml" || fail "the widget's checksum isn't pinned"
+grep -q "releases/download/v9.8.7/" "$work/plugin/README.md" || fail "the README's version isn't pinned"
+grep -q "$new" "$work/plugin/README.md" || fail "the README's checksum isn't pinned"
+! grep -q "$old" "$work/plugin/README.md" || fail "the README still has the old checksum"
+[ "$(cat "$work/plugin/preview.png")" = own ] || fail "the plugin repository's own files changed"
+commit "$work/plugin"
+
+# A second release replaces the first one's pin.
+sync 9.8.8 "$old"
+grep -q 'appVersion: "9.8.8"' "$work/plugin/BarWidget.qml" || fail "a second sync didn't update the pin"
+commit "$work/plugin"
+
+refuses() { ! "$@" 2>/dev/null || fail "should have refused: $*"; [ -z "$(git -C "$work/plugin" status --porcelain)" ] || fail "changed files after refusing: $*"; }
+refuses sync latest "$new"
+refuses sync 9.8.9 "not-a-checksum"
+sed -i '/sha256sum/d' "$work/plugin/README.md"
+commit "$work/plugin"
+refuses sync 9.8.9 "$new"
+
+echo "bin/sync-plugin pins the release."

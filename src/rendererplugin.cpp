@@ -93,9 +93,13 @@ RendererPlugin::Result RendererPlugin::ensure(const Options &options) {
         return result;
     }
 
-    QDir().mkpath(installed);
+    // `omarchy plugin add` makes a git checkout, which `omarchy plugin update`
+    // keeps current; its files differ from the shipped ones, and are left alone.
+    const bool checkout = QFileInfo::exists(installed + "/.git");
+    if (!checkout)
+        QDir().mkpath(installed);
     Ownership ownership(options.data.isEmpty() ? Paths::defaults().data : options.data);
-    for (const QString &name : names) {
+    for (const QString &name : checkout ? QStringList() : names) {
         const QByteArray data = contents(bundled + "/" + name);
         const QString file = installed + "/" + name;
         // A copy just like the one Oma Easel ships is its install; it is

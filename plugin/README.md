@@ -12,7 +12,7 @@ A bar widget for [Oma Easel](https://github.com/lutzlstein/oma-easel), the Omarc
 - Arrow keys and Enter work in the panel; Escape closes it.
 - Middle-click to go straight to the app.
 - While images generate, the widget shows progress (`󰏘 1/3`), and the tooltip names the theme.
-- If Oma Easel isn't installed, the widget is dimmed and clicking it opens a terminal that downloads the latest release and installs it with `sudo pacman -U`.
+- If Oma Easel isn't installed, the widget is dimmed and clicking it opens a terminal that downloads one pinned release, checks its SHA-256, and installs it with `sudo pacman -U`.
 
 ## Per-screen backgrounds
 
@@ -62,7 +62,13 @@ omarchy plugin add https://github.com/lutzlstein/oma-easel-plugin --enable
 The widget:
 
 - Reads `$XDG_RUNTIME_DIR/oma-easel/status.json`, which the app writes while it's open: the app's pid, the theme, what is generating, and the path of the running app. The panel shows the pictures `oma-easel library` lists.
-- Runs `oma-easel`, `oma-easel library` (when the panel opens or you pick a theme), `oma-easel apply` and `omarchy-theme-bg-next` (when you click them), `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation 'f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/latest/download/oma-easel-x86_64.pkg.tar.zst && sudo pacman -U "$f"'`.
+- Runs `oma-easel`, `oma-easel library` (when the panel opens or you pick a theme), `oma-easel apply` and `omarchy-theme-bg-next` (when you click them), `hyprctl dispatch` (to focus the app's window), `test -d /proc/<pid>` (to ignore a status file left by a crash), `command -v oma-easel`, and, only when you click it while the app is missing, `omarchy-launch-floating-terminal-with-presentation` with this command, where `<version>` and `<sha256>` are `appVersion` and `appSha256` in `BarWidget.qml`:
+
+  ```sh
+  f="$(mktemp -d)/oma-easel-x86_64.pkg.tar.zst" && curl -fL -o "$f" https://github.com/lutzlstein/oma-easel/releases/download/v<version>/oma-easel-x86_64.pkg.tar.zst && echo "<sha256>  $f" | sha256sum -c && sudo pacman -U "$f"
+  ```
+
+  It installs that one release only, and stops before `pacman` if the file doesn't match the checksum. Each app release updates both values.
 
 The renderer:
 

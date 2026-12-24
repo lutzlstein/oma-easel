@@ -1,15 +1,15 @@
 # Local build from this checkout: bin/install runs makepkg here. The AUR
 # package builds the same way from a tagged release tarball (see aur/).
 pkgname=oma-easel
-_release=0.5.2
+_release=0.5.3
 pkgrel=1
 
 # Only a clean checkout of the v$_release tag builds as $_release. Any other
-# checkout gets its own version, such as 0.5.2.r214.g59a2d21 (commit count and
+# checkout gets its own version, such as 0.5.3.r214.g59a2d21 (commit count and
 # hash), with .dirty added for uncommitted changes. A local build can then
 # never pass for the release: pacman -Q shows which one is installed, and
 # installing the release over a local build swaps it (pacman calls that a
-# downgrade, since it ranks 0.5.2.r214 above 0.5.2).
+# downgrade, since it ranks 0.5.3.r214 above 0.5.3).
 _root="$startdir/.."
 pkgver=$_release
 if _head=$(git -C "$_root" rev-parse --short HEAD 2>/dev/null); then
