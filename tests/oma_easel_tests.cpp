@@ -1174,6 +1174,31 @@ private slots:
         QCOMPARE(GeminiGenerator::aspectRatio(Target{1600, 2560, {}}), QString("2:3"));
     }
 
+    void bundledPluginIsFoundBesideTheApp()
+    {
+        const QByteArray variable = qgetenv("OMA_EASEL_PLUGIN_DIR");
+        const bool wasSet = qEnvironmentVariableIsSet("OMA_EASEL_PLUGIN_DIR");
+        qunsetenv("OMA_EASEL_PLUGIN_DIR");
+        const auto restore = qScopeGuard([&] {
+            if (wasSet)
+                qputenv("OMA_EASEL_PLUGIN_DIR", variable);
+        });
+        QTemporaryDir dir;
+        const QString bin = dir.filePath("usr/bin");
+        const QString unpacked = dir.filePath("usr/share/oma-easel/plugin"), clone = dir.filePath("usr/plugin");
+        for (const QString &folder : {bin, unpacked, clone})
+            QVERIFY(QDir().mkpath(folder));
+
+        // Neither folder holds the plugin: the installed package's copy.
+        QCOMPARE(RendererPlugin::bundledFolder(bin), QString("/usr/share/oma-easel/plugin"));
+        // A package unpacked by an app store: the copy in its own share/.
+        write(unpacked + "/manifest.json", "{}");
+        QCOMPARE(RendererPlugin::bundledFolder(bin), unpacked);
+        // A clone's plugin/ still comes first.
+        write(clone + "/manifest.json", "{}");
+        QCOMPARE(RendererPlugin::bundledFolder(bin), clone);
+    }
+
     void rendererPluginIsInstalledUpdatedAndEnabled()
     {
         QTemporaryDir dir;
