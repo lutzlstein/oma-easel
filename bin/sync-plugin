@@ -5,16 +5,23 @@
 #
 # The plugin repository keeps its own version of the paths in `own`, and its own
 # "## Install" section in README.md. Everything else there is replaced.
+#
+# <version> and <sha256> name the app release's package. They are written into
+# the widget's installer and that Install section, so the plugin only ever
+# installs the package it was published with.
 set -euo pipefail
 
 own=(.github .omarchy-workbench.json preview.png)
 unpublished=(preview.svg)
 
-[ $# -eq 2 ] || { echo "Usage: bin/sync-plugin <ref> <plugin checkout>" >&2; exit 2; }
-ref=$1
+[ $# -eq 4 ] || { echo "Usage: bin/sync-plugin <ref> <plugin checkout> <version> <sha256>" >&2; exit 2; }
+ref=$1 version=$3 sha256=$4
 dest=$(cd "$2" && pwd)
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 fail() { echo "sync-plugin: $*" >&2; exit 1; }
+
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is not a version such as 1.2.3"
+[[ $sha256 =~ ^[0-9a-f]{64}$ ]] || fail "$sha256 is not a SHA-256"
 
 [ "$(git -C "$dest" rev-parse --show-toplevel)" = "$dest" ] || fail "$dest is not the top of a git checkout"
 [ "$dest" != "$root" ] || fail "$dest is the app's own repository"
@@ -42,6 +49,16 @@ awk '
   !install
 ' "$dest/README.md" "$src/README.md" > "$work/README.md"
 cat "$work/README.md" > "$src/README.md"
+
+# replace <file> <pattern> <replacement>: the pattern must be there exactly once.
+replace() {
+  [ "$(grep -oE "$2" "$1" | wc -l)" = 1 ] || fail "$(basename "$1") needs exactly one match for $2"
+  sed -i -E "s|$2|$3|" "$1"
+}
+replace "$src/BarWidget.qml" 'appVersion: "[^"]*"' "appVersion: \"$version\""
+replace "$src/BarWidget.qml" 'appSha256: "[^"]*"' "appSha256: \"$sha256\""
+replace "$src/README.md" 'releases/download/v[0-9.]+/' "releases/download/v$version/"
+replace "$src/README.md" '[0-9a-f]{64}' "$sha256"
 
 keep=()
 for path in "${own[@]}"; do keep+=(":(exclude)$path"); done

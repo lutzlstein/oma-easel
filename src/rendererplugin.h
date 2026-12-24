@@ -8,7 +8,8 @@
 // /usr/share/oma-easel/plugin, or in share/oma-easel/plugin beside the app's
 // bin/ when an app store unpacks it elsewhere; each launch makes sure the user's
 // plugin folder holds that copy and that the plugin is enabled, so an update of
-// the app updates the renderer too.
+// the app updates the renderer too. A git checkout there, from `omarchy plugin
+// add`, is only enabled: `omarchy plugin update` updates it.
 class RendererPlugin {
 public:
     static constexpr const char *id = "io.github.lutzlstein.oma-easel";

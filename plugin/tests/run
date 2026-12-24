@@ -6,6 +6,16 @@ python3 "$root/scripts/validate_manifest.py" "$root"
 bash -n "$root/demo/run"
 python3 -m json.tool "$root/demo/fixtures/example.json" >/dev/null
 
+# The widget installs one pinned app release, and only if its checksum matches.
+widget="$root/BarWidget.qml"
+grep -qE '^  readonly property string appVersion: "[0-9]+\.[0-9]+\.[0-9]+"$' "$widget" ||
+  { echo "BarWidget.qml needs a pinned appVersion" >&2; exit 1; }
+grep -qE '^  readonly property string appSha256: "[0-9a-f]{64}"$' "$widget" ||
+  { echo "BarWidget.qml needs the SHA-256 of that release" >&2; exit 1; }
+if grep -n 'releases/latest' "$root"/*.qml; then
+  echo "The plugin must not download releases/latest" >&2; exit 1
+fi
+
 if command -v omarchy >/dev/null 2>&1; then
   omarchy plugin validate "$root"
 fi

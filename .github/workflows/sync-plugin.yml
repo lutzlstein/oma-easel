@@ -2,7 +2,8 @@ name: Sync plugin repository
 
 # Copies plugin/ to lutzlstein/oma-easel-plugin once a release is published, so
 # the plugin never gets there before the app version it needs. Run it by hand to
-# sync the latest release again.
+# sync the latest release again, which it needs if the release's package was
+# rebuilt: the plugin pins that package's SHA-256 and refuses any other file.
 #
 # PLUGIN_DEPLOY_KEY is the private half of a deploy key with write access to
 # the plugin repository.
@@ -40,6 +41,17 @@ jobs:
           fi
           echo "TAG=$latest" >> "$GITHUB_ENV"
 
+      - name: Checksum the release's package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/package" "https://github.com/$GH_REPO/releases/download/$TAG/oma-easel-x86_64.pkg.tar.zst"
+          sha256=$(sha256sum "$RUNNER_TEMP/package" | cut -d' ' -f1)
+          published=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name == "oma-easel-x86_64.pkg.tar.zst") | .digest')
+          [ "$published" = "sha256:$sha256" ] || { echo "::error::Downloaded sha256:$sha256, but GitHub lists $published"; exit 1; }
+          echo "SHA256=$sha256" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: app
@@ -55,7 +67,7 @@ jobs:
 
       - name: Copy the plugin and check it
         run: |
-          app/bin/sync-plugin "refs/tags/$TAG" plugin
+          app/bin/sync-plugin "refs/tags/$TAG" plugin "${TAG#v}" "$SHA256"
           plugin/tests/run
 
       - name: Commit and push
