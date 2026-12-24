@@ -48,13 +48,22 @@ bool listedEnabled(const QString &omarchy, bool *listed) {
 }
 
 QString RendererPlugin::bundledFolder() {
+    return bundledFolder(QCoreApplication::applicationDirPath());
+}
+
+QString RendererPlugin::bundledFolder(const QString &applicationFolder) {
     const QString variable = qEnvironmentVariable("OMA_EASEL_PLUGIN_DIR");
     if (!variable.isEmpty())
         return variable;
     // A build from a clone runs build/oma-easel, beside the repository's plugin/.
-    const QString clone = QDir(QCoreApplication::applicationDirPath()).filePath("../plugin");
+    const QString clone = QDir(applicationFolder).filePath("../plugin");
     if (QFileInfo::exists(clone + "/manifest.json"))
         return QDir::cleanPath(clone);
+    // An app store such as OmaStore unpacks the package's usr/ into a folder of
+    // its own, so the plugin is in the share/ beside the app's bin/.
+    const QString unpacked = QDir(applicationFolder).filePath("../share/oma-easel/plugin");
+    if (QFileInfo::exists(unpacked + "/manifest.json"))
+        return QDir::cleanPath(unpacked);
     return "/usr/share/oma-easel/plugin";
 }
 
